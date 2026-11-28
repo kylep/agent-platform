@@ -530,3 +530,79 @@ async def test_planners_never_outnumber_the_share(sf, producer, seed_agent, laun
     await eng.clock.poll()
     assert [spec["requested_by"].rsplit(":", 1)[1] for spec, _ in launches] == ["pai", "kai"]
     assert village.scheduler.max_active == 1
+
+
+# --- live fix 2026-11-28 (session 8f41b8f9) ----------------------------------------------
+
+def _planner_personas(launches):
+    return sorted(spec["requested_by"].rsplit(":", 1)[1] for spec, _ in launches
+                  if spec["agent"] == "village-planner")
+
+
+async def test_open_racing_the_slow_loop_launches_one_planner_each(sf, producer, seed_agent,
+                                                                    launches):  # noqa: F811
+    """Live: the slow loop's supervisor.tick ran while open() was still
+    launching and launched a second planner for every persona."""
+    import asyncio
+    for p in THREE:
+        await seed_agent(p, prompt=PAI_PROMPT, platform_tools=[VILLAGE])
+    now = Now(T0)
+    eng = await _live_engine(sf, producer, now)
+    village = host.attach(eng, global_concurrency=GLOBAL)
+    async with sf() as s:
+        s.add(VillageSession(id="dup", day="2026-11-27", kind="test", state="scheduled", length_min=30,
+                             quota_at_start={"override": True}))
+        await s.commit()
+    stop = asyncio.Event()
+
+    async def slow_loop():
+        while not stop.is_set():
+            await village.tend()
+            await asyncio.sleep(0)
+    loop = asyncio.create_task(slow_loop())
+    try:
+        await eng.clock.poll()
+        for _ in range(20):
+            await asyncio.sleep(0)
+    finally:
+        stop.set()
+        await loop
+    assert _planner_personas(launches) == sorted(THREE)
+    for _ in range(3):
+        await village.tend()
+    assert _planner_personas(launches) == sorted(THREE)
+
+    # a restart mid-session adopts the live rows; the next tick launches nobody
+    await eng.writer.flush()
+    again = await _live_engine(sf, producer, now)
+    resumed = host.attach(again, global_concurrency=GLOBAL)
+    await resumed.resume()
+    await resumed.tend()
+    await resumed.supervisor.open()           # even a stray second open() doubles nothing
+    assert _planner_personas(launches) == sorted(THREE)
+    async with sf() as s:
+        rows = list((await s.execute(select(VillageRun).where(VillageRun.role == c.PLANNER))).scalars())
+    assert sorted(r.persona for r in rows) == sorted(THREE)
+
+
+async def test_planner_concurrency_below_the_players_caps_the_planners(sf, producer, seed_agent,
+                                                                       launches, caplog):  # noqa: F811
+    for p in THREE:
+        await seed_agent(p, prompt=PAI_PROMPT, platform_tools=[VILLAGE])
+    await seed_agent("village-planner", concurrency=2, platform_tools=[VILLAGE])
+    eng = await _live_engine(sf, producer, Now(T0))
+    host.attach(eng, global_concurrency=GLOBAL)
+    async with sf() as s:
+        s.add(VillageSession(id="cc", day="2026-11-27", kind="test", state="scheduled", length_min=30,
+                             quota_at_start={"override": True}))
+        await s.commit()
+    await eng.clock.poll()
+    assert _planner_personas(launches) == ["kai", "pai"]        # never a planner left `queued`
+    assert "olu run on habits" in caplog.text
+
+
+async def test_the_planner_seed_covers_the_player_cap(sf):
+    from agentplatform.db import AgentDef
+    async with sf() as s:
+        row = await s.get(AgentDef, "village-planner")
+    assert row.concurrency >= R.max_players(GLOBAL) == 4

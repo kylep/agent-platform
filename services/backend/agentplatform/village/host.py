@@ -394,10 +394,18 @@ class Village:
         self.hub = PlannerHub(self.view, self.rules, session_id=row.id, clock=self.clock)
         # One planner per player, never more than the village's share of
         # AP_GLOBAL_CONCURRENCY leaves room for (the config API refuses more).
-        planned = self.players[:R.max_players(self.global_concurrency)]
+        # The planner agent's own concurrency caps it too: a planner past it
+        # would sit `queued` all session (live 2026-11-28: Olu never played).
+        room = min(R.max_players(self.global_concurrency), await self._planner_concurrency())
+        planned = self.players[:room]
         if len(planned) < len(self.players):
-            log.warning("village: %d players but room for %d planners; %s run on habits",
-                        len(self.players), len(planned), ", ".join(self.players[len(planned):]))
+            left = self.players[len(planned):]
+            log.error("village: %d players but room for %d planners (global share / %s "
+                      "concurrency); %s run on habits", len(self.players), len(planned),
+                      self.rules["planner_agent"], ", ".join(left))
+            for p in left:
+                self.emit("planner_status", p, f"{p} is running on habits: no room for a planner",
+                          {"status": "habits", "reason": "planner capacity"})
         self.supervisor = runs.PlannerSupervisor(
             self.sf, self.producer, session_id=row.id, personas=planned,
             prompt_for=self.planner_prompt, rules=self.rules, emit=self.emit, hub=self.hub,
@@ -416,6 +424,11 @@ class Village:
             self.hub.set_run(persona, vrow.run_id, active=vrow.state in runs.LIVE_ROW_STATES)
             self._briefs[persona] = prompts.brief_version(await self.planner_brief(persona))
         await self._adopt_reflections(row)
+
+    async def _planner_concurrency(self) -> int:
+        async with self.sf() as s:
+            row = await s.get(AgentDef, self.rules["planner_agent"])
+        return int(row.concurrency or 1) if row is not None else 0
 
     async def _adopt_reflections(self, row) -> None:
         """Resume: look-backs still running count against the cap (and are

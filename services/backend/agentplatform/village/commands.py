@@ -95,8 +95,16 @@ def fence_definition(d: dict[str, Any], memory: bool) -> dict[str, Any]:
     """The one definition a village run gets, at freeze and from agentdef:
     no harness tools, no skills, no backup runtime (the Codex path is not
     fenced yet), and platform grants narrowed to village (plus memory for a
-    look-back)."""
-    return {**d, "harness_tools": [], "skills": [], "backup_runtime": None, "backup_model": "",
+    look-back).
+
+    Always the claude runtime: a persona whose primary is codex (Kai, live
+    2026-11-28) still looks back on claude, with its claude backup model if it
+    has one, else the platform's claude default (model "")."""
+    runtime, model = d.get("runtime") or "claude", d.get("model") or ""
+    if runtime != "claude":
+        model = (d.get("backup_model") or "") if d.get("backup_runtime") == "claude" else ""
+    return {**d, "runtime": "claude", "model": model,
+            "harness_tools": [], "skills": [], "backup_runtime": None, "backup_model": "",
             "platform_tools": [t for t in d.get("platform_tools") or []
                                if t == VILLAGE_TOOL or (memory and t == MEMORY_TOOL)]}
 

@@ -527,7 +527,7 @@ async def test_village_planner_seed_is_fenced_to_the_village_tool(sf):
             AgentVersion.agent == "village-planner"))).scalars())
     assert row.runtime == "claude" and row.model == "claude-sonnet-5-5"
     assert not row.backup_runtime and not row.backup_model   # Codex runner is unfenced
-    assert row.concurrency == 3 and row.timeout_seconds == 5400
+    assert row.concurrency == 4 and row.timeout_seconds == 5400
     assert row.platform_tools == ["mcp__platform__village"]      # no memory, nothing else
     assert row.harness_tools == [] and row.skills == [] and row.secrets == []
     assert (row.quota_5h_max_pct, row.quota_7d_max_pct) == (95, 90)

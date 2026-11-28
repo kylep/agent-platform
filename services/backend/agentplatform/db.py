@@ -3982,7 +3982,8 @@ def _ensure_village_planner_seed(conn) -> None:
     Everything `_ensure_engineer_seed` says applies: a row, not a special case;
     an agent already called `village-planner` is ADOPTED and never overwritten;
     the mark is the off-switch; the first change-log row is `seed`. One
-    long-lived Sonnet run per persona per session, so `concurrency` is 3 and the
+    long-lived Sonnet run per persona per session, so `concurrency` is 4 (the
+    player cap at AP_GLOBAL_CONCURRENCY=8, reflection.max_players) and the
     timeout covers the 60-minute session plus margin. It holds ONLY the village
     tool: no harness tools, no skills, no memory (design §10).
 
@@ -4007,7 +4008,7 @@ def _ensure_village_planner_seed(conn) -> None:
             # dispatcher refuses a village run off the claude runtime anyway.
             role="operator", system=False, responds_to_all=False, can_invoke=False,
             accept_scheduled_tasks=False,
-            concurrency=3, timeout_seconds=5400,
+            concurrency=4, timeout_seconds=5400,
             quota_5h_max_pct=95, quota_7d_max_pct=90,
             platform_tools=["mcp__platform__village"], harness_tools=[], skills=[],
         ).model_dump(mode="json")

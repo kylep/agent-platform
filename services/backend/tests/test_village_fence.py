@@ -334,16 +334,24 @@ async def test_village_run_cannot_take_the_codex_fallback(token_client, sf, seed
         assert not run.fallback_used and run.runtime == "claude"
 
 
-async def test_a_codex_primary_village_run_is_rejected(sf, seed_agent, agent_store):
-    await _persona(seed_agent, agent_store, runtime="codex", model="gpt-6.1-sol",
-                   backup_runtime="claude", backup_model="claude-sonnet-5-5")
+@pytest.mark.parametrize("backup,want_model", [
+    ({"backup_runtime": "claude", "backup_model": "claude-opus-5-5"}, "claude-opus-5-5"),
+    ({"backup_runtime": None, "backup_model": ""}, ""),          # the platform's claude default
+])
+async def test_a_codex_primary_persona_looks_back_on_claude(sf, seed_agent, agent_store, backup, want_model):
+    """Live 2026-11-28: Kai (codex primary) had its final look-back rejected.
+    A village run always freezes onto the claude runtime, never codex."""
+    await _persona(seed_agent, agent_store, runtime="codex", model="gpt-6.1-sol", **backup)
     run_id = await _queued_village_run(sf)
     disp = _dispatcher(sf, agent_store)
     await disp.handle({"type": "run", "run_id": run_id})
-    assert disp.launcher.launched == []
+    assert len(disp.launcher.launched) == 1
     async with sf() as s:
         run = await s.get(Run, run_id)
-    assert run.state == RunState.REJECTED and "claude runtime" in (run.error or "")
+    assert run.state != RunState.REJECTED, run.error
+    assert run.runtime == "claude" and run.model == want_model and not run.fallback_used
+    assert run.definition_snapshot["runtime"] == "claude"
+    assert run.definition_snapshot["backup_runtime"] is None
 
 
 async def test_planner_seed_has_no_codex_backup(sf):

@@ -216,11 +216,23 @@ async def latest_planner_rows(sf, session_id: str) -> dict[str, VillageRun]:
     async with sf() as s:
         rows = (await s.execute(select(VillageRun).where(
             VillageRun.session_id == session_id, VillageRun.role == c.PLANNER)
-            .order_by(VillageRun.attempt))).scalars()
+            .order_by(VillageRun.attempt, VillageRun.launched_at, VillageRun.id))).scalars()
         out = {r.persona: r for r in rows}
         for r in out.values():
             s.expunge(r)
         return out
+
+
+async def live_planner_row(sf, session_id: str, persona: str) -> VillageRun | None:
+    """The persona's launching/running planner row this session, if any."""
+    async with sf() as s:
+        row = (await s.execute(select(VillageRun).where(
+            VillageRun.session_id == session_id, VillageRun.role == c.PLANNER,
+            VillageRun.persona == persona, VillageRun.state.in_(LIVE_ROW_STATES))
+            .order_by(VillageRun.launched_at.desc()).limit(1))).scalars().first()
+        if row is not None:
+            s.expunge(row)
+        return row
 
 
 Emit = Callable[[str, str, str, dict], Any]      # (event kind, persona, text, data)
@@ -251,12 +263,21 @@ class PlannerSupervisor:
         self.live = False
         self.exhausted: set[str] = set()
         self._due: dict[str, float] = {}
+        self._lock = asyncio.Lock()
 
     def _say(self, kind: str, persona: str, text: str, **data: Any) -> None:
         if self.emit is not None:
             self.emit(kind, persona, text, data)
 
     async def _launch(self, persona: str, attempt: int) -> VillageRun:
+        """At most one live planner per (session, persona): a launching or
+        running row already there is adopted, never doubled (live 2026-11-28:
+        open and the slow loop's tick raced and launched two each)."""
+        live = await live_planner_row(self.sf, self.session_id, persona)
+        if live is not None:
+            if self.hub:
+                self.hub.set_run(persona, live.run_id, active=True)
+            return live
         prompt = await self.prompt_for(persona, attempt)
         row = await launch_planner(self.sf, self.producer, session_id=self.session_id,
                                    persona=persona, prompt=prompt, attempt=attempt,
@@ -275,8 +296,9 @@ class PlannerSupervisor:
 
     async def open(self) -> list[VillageRun]:
         """Session open: all launches start now; the hands never wait for them."""
-        self.live = True
-        return [await self._launch(p, 1) for p in self.personas]
+        async with self._lock:
+            self.live = True
+            return [await self._launch(p, 1) for p in self.personas]
 
     async def close(self, reason: str = "session closed") -> int:
         self.live = False
@@ -286,6 +308,10 @@ class PlannerSupervisor:
         return await cancel_runs(self.sf, self.producer, self.session_id, c.PLANNER, reason)
 
     async def tick(self) -> None:
+        async with self._lock:          # never interleaved with open() or another tick
+            await self._tick()
+
+    async def _tick(self) -> None:
         if not self.live:
             return
         await reconcile(self.sf, self.session_id, c.PLANNER)
