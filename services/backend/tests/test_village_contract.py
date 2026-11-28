@@ -174,7 +174,7 @@ def test_config_defaults():
     assert {k: c.DEFAULT_RULES[k] for k in c.OPEN_FOR_PAI} == {
         "between_sessions": "frozen", "water_cycle": "on", "prompt_apply": "next_session",
         "shared_pile": "shared", "conflict": "first_pickup", "habit_edits": "live",
-        "peer_queue_visibility": "none"}
+        "peer_queue_visibility": "next3_in_view"}
     for key, choices in c.RULE_CHOICES.items():
         assert c.DEFAULT_RULES[key] in choices
     assert c.DEFAULT_RULES["auto_schedule"] is False

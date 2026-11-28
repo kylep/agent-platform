@@ -126,7 +126,8 @@ OPEN_FOR_PAI: dict[str, tuple[str, ...]] = {
     "shared_pile": ("shared", "per_character"),
     "conflict": ("first_pickup", "reserve_on_plan", "yield_to_owner_project"),
     "habit_edits": ("live", "between_sessions"),
-    "peer_queue_visibility": ("none", "next1", "full"),
+    # Pai 2026-11-28: another character's next 3 steps, only inside the viewer's view circle.
+    "peer_queue_visibility": ("next3_in_view", "none", "next1", "full"),
 }
 
 RULE_CHOICES: dict[str, tuple[str, ...]] = {

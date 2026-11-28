@@ -26,7 +26,7 @@ from typing import Any
 from sqlalchemy import func, select
 
 from agentplatform.db import AgentDef, Run, RunState, VillageNote, VillageRun, utcnow
-from agentplatform.village import actions, glue, prompts, runs
+from agentplatform.village import actions, glue, prompts, runs, social
 from agentplatform.village import contract as c
 from agentplatform.village import reflection as R
 from agentplatform.village.commands import Caller, CommandPort, Refused, build_app
@@ -110,7 +110,10 @@ class _Ports:
         def side(s, _row) -> None:
             s.add(note)
         await self._journal("note", self.command.args, side=side)
-        return None if self.duplicate else note.id
+        if self.duplicate:
+            return None
+        self.v.desk.add_note(self.caller.persona, {"id": note.id, "text": text, "links": list(links)})
+        return note.id
 
     async def search_notes(self, q: str, limit: int) -> list[dict[str, Any]]:
         stmt = select(VillageNote).where(VillageNote.agent == self.caller.persona)
@@ -244,7 +247,8 @@ class Village:
                 settings = get_settings()
             global_concurrency = settings.global_concurrency
         self.global_concurrency = global_concurrency
-        self.view = glue.EngineView(lambda: engine.world)
+        self.desk = social.PrivateDesk()       # private knowledge + reminders (never public)
+        self.view = glue.EngineView(lambda: engine.world, desk=self.desk)
         self.port = CommandPort(engine.sf, EngineHandler(self))
         self.rules: dict[str, Any] = c.merged_rules(None)
         self.players: list[str] = list(self.rules["players"])
@@ -299,6 +303,7 @@ class Village:
         self.rules = await self.engine.store.rules()
         self.players = list(self.rules["players"])
         self.session, self._status = row, {}
+        self.desk.open(row.id, await social.load_notes(self.sf, row.id, self.players))
         self.hub = PlannerHub(self.view, self.rules, session_id=row.id, clock=self.clock)
         self.supervisor = runs.PlannerSupervisor(
             self.sf, self.producer, session_id=row.id, personas=self.players,
@@ -338,6 +343,7 @@ class Village:
         self.session = None
 
     def on_events(self, events: list[c.Event]) -> None:
+        self.desk.observe(self.engine.world, events)
         hub = self.hub
         if hub is not None:
             hub.feed(events)
@@ -349,6 +355,7 @@ class Village:
 
     # --- the slow loop -----------------------------------------------------------------
     async def tend(self) -> None:
+        await self.desk.flush(self.sf)
         if (not self.engine.live or self.supervisor is None or self.session is None
                 or self.engine.session_id != self.session.id):
             return

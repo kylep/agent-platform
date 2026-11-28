@@ -34,9 +34,9 @@ ACTION_HELP: dict[str, str] = {
     "keepsake": "leave a small public mark on an object",
     "prompt": "rewrite your 'how I play' section (applies when the session closes)",
     "trial": "keep or renew a trial change",
-    "pull": "set a visible nudge toward a person or place",
-    "invite": "invite someone to a place",
-    "answer": "answer an invitation",
+    "pull": "one public line about a place, object or character: target, toward 'toward' or 'away', line (up to 3)",
+    "invite": "invite another character to a place: to, place, line (only they can accept)",
+    "answer": "answer an invitation: invite_id, reply accept, decline or later",
     "consent": "let someone take your set-aside supplies",
     "propose_object": "propose a new object",
     "tomorrow": "final look-back only: write tomorrow's first ten minutes and an away note",
@@ -141,6 +141,39 @@ async def _look(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResult:
 @handler("say")
 async def _say(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResult:
     return await ctx.ports.apply_world("say", args)
+
+
+# Social actions (§7): each is one journaled world command for the caller's own
+# character; the world (social.py) checks names, places and invitation state.
+@handler("invite")
+async def _invite(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResult:
+    if str(args.get("to", "")).strip().lower() == ctx.persona:
+        return refused("you can't invite yourself")
+    return await ctx.ports.apply_world("invite", args)
+
+
+@handler("answer")
+async def _answer(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResult:
+    return await ctx.ports.apply_world("answer", args)
+
+
+@handler("pull")
+async def _pull(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResult:
+    if str(args.get("toward", "")).strip().lower() not in ("toward", "away"):
+        return refused("toward must be 'toward' (drawn to it) or 'away' (put off by it)")
+    return await ctx.ports.apply_world("pull", args)
+
+
+@handler("consent")
+async def _consent(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResult:
+    if str(args.get("to", "")).strip().lower() == ctx.persona:
+        return refused("your set-aside supplies are already yours")
+    return await ctx.ports.apply_world("consent", args)
+
+
+@handler("keepsake")
+async def _keepsake(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResult:
+    return await ctx.ports.apply_world("keepsake", args)
 
 
 @handler("edit_queue")

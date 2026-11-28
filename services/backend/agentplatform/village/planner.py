@@ -28,7 +28,7 @@ SILENT_WAIT_S = 90            # "can't think right now"
 MAX_REMINDERS = 2
 NOTICE_KINDS = frozenset({"rain_notice", "rain_started", "no_big_jobs", "walk_to_square"})
 SPEECH_KINDS = ("say", "tell")
-ADDRESSED_KINDS = frozenset({"say", "tell", "invite", "pull_set"})
+ADDRESSED_KINDS = frozenset({"say", "tell", "invite", "invite_answered", "pull_set"})
 
 
 class WorldView(Protocol):

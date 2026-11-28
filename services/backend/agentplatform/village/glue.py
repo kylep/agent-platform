@@ -7,7 +7,7 @@ turns a World snapshot into the spectator shape the API serves.
 """
 from typing import Any, Callable
 
-from . import tasks
+from . import social, tasks
 from .contract import LIMITS, MAP_H, MAP_W, TICK_HZ, VIEW_RADIUS, Event
 from .mapdata import LANDMARKS, cheb
 from .materials import WORK
@@ -95,6 +95,7 @@ def install_world(world) -> None:
     for name, fn in WORLD_HANDLERS.items():
         world.register(name, fn)
     world.register("before_freeze", _before_freeze)
+    social.install(world)
 
 
 # --- planner.WorldView over the World ------------------------------------------
@@ -107,9 +108,10 @@ class EngineView:
     """planner.WorldView. `get_world` returns the engine's current World (it is
     replaced on boot); every method is a read."""
 
-    def __init__(self, get_world: Callable[[], Any]):
+    def __init__(self, get_world: Callable[[], Any], desk: "social.PrivateDesk | None" = None):
         self._world = get_world
         self._last: dict[str, dict[str, Any]] = {}
+        self.desk = desk
 
     def _actor(self, persona: str) -> dict | None:
         w = self._world()
@@ -133,9 +135,17 @@ class EngineView:
             return {"self": None}
         x, y = a["x"], a["y"]
         near = lambda ox, oy: cheb(x, y, ox, oy) <= VIEW_RADIUS   # noqa: E731
-        people = [{"id": o["id"], "name": o["name"], "kind": o["kind"], "x": o["x"], "y": o["y"],
+        rule = w.rules.get("peer_queue_visibility", "none")
+        people = []
+        for oid, o in sorted(w.actors.items()):
+            if oid == persona or not near(o["x"], o["y"]):
+                continue
+            row = {"id": o["id"], "name": o["name"], "kind": o["kind"], "x": o["x"], "y": o["y"],
                    "doing": o["caption"]}
-                  for oid, o in sorted(w.actors.items()) if oid != persona and near(o["x"], o["y"])]
+            steps = social.peer_steps(o, rule)      # only ever for someone inside the view circle
+            if steps is not None:
+                row["next"] = steps
+            people.append(row)
         objects = [{"id": o["id"], "kind": o["kind"], "caption": o.get("caption"), "x": o["x"],
                     "y": o["y"], "ready": o["ready"],
                     "filled": sum(1 for s in o["slots"] if s["piece"]), "size": len(o["slots"])}
@@ -153,7 +163,8 @@ class EngineView:
             "self": {"id": a["id"], "name": a["name"], "x": x, "y": y, "where": w.near_name(x, y),
                      "carrying": [w.pieces[pid]["m"] for pid in a["carry"] if pid in w.pieces],
                      "doing": a["caption"], "queue": _queue(a), "queue_version": a["queue_version"],
-                     "goals": list(a["goals"]), "habits": list(a["habits"])},
+                     "goals": list(a["goals"]), "habits": list(a["habits"]),
+                     **social.self_view(w, persona)},
             "nearby": {"people": people, "objects": objects, "loose": loose},
             "sources": sources,
             "village": {"raining": w.is_raining(), "closing": dict(w.closing),
@@ -184,8 +195,11 @@ class EngineView:
         return isinstance(x, int) and isinstance(y, int) and cheb(a["x"], a["y"], x, y) <= VIEW_RADIUS
 
     def private(self, persona: str) -> dict[str, Any]:
-        """Phase 1 records no knowledge rows or reminders yet (U8)."""
-        return {"knowledge": [], "reminders": []}
+        """This persona's new knowledge rows (each once) and triggered reminders
+        from its own notes (each once per session). Never another persona's."""
+        if self.desk is None:
+            return {"knowledge": [], "reminders": []}
+        return self.desk.take(persona, self._world())
 
 
 # --- the spectator shape -------------------------------------------------------
