@@ -655,6 +655,25 @@ async def list_agents(request: Request):
                     "blocked": row.name in blocked,
                     "blocked_reason": blocked.get(row.name),
                     "schedule": ", ".join(info.crons()) if info else ""})
+    return [_redacted(o) for o in out] if await _hides_play(request) else out
+
+
+async def _hides_play(request: Request) -> bool:
+    """GEN-11 §6.1: under play_section_scope=village_only a persona's "how I
+    play" section is game data, so every non-admin reader (READ_ROLES, an
+    agents_edit key) gets the markers with "(village only)" in between."""
+    ident = await authenticate(request)
+    if ident is not None and ident[1] == "admin":
+        return False
+    from agentplatform.village.commands import village_rules
+    async with request.app.state.session_factory() as s:
+        return (await village_rules(s))["play_section_scope"] == "village_only"
+
+
+def _redacted(out: dict) -> dict:
+    from agentplatform.api.agent_self import redact_play_section
+    if isinstance(out.get("prompt"), str):
+        out = {**out, "prompt": redact_play_section(out["prompt"])}
     return out
 
 
@@ -665,7 +684,8 @@ async def get_agent(request: Request, name: str):
         row = await s.get(AgentDef, name)
         if row is None:
             raise HTTPException(404, "unknown agent")
-        return await _annotated(s, row)
+        out = await _annotated(s, row)
+    return _redacted(out) if await _hides_play(request) else out
 
 
 @router.get("/api/agent-models", response_model=AgentModels,
@@ -757,7 +777,12 @@ async def update_agent(request: Request, name: str, body: AgentDefIn,
         # may not touch this agent learns nothing from its definition's errors.
         scope.guard_target(row)
         scope.authorize_kyle_only(row.platform_tools, body.platform_tools)
-        model = _model(request, body.model_dump(), name, _registries(request))
+        data = body.model_dump()
+        hides = await _hides_play(request)
+        if hides:   # a reader saw "(village only)": writing it back keeps the real section
+            from agentplatform.api.agent_self import unredact_play_section
+            data["prompt"] = unredact_play_section(data.get("prompt"), row.prompt)
+        model = _model(request, data, name, _registries(request))
         await _check_discord_identity(s, model)
         await _check_webhook_conflicts(s, [model])
         grants = _changed_fields(row, model, GRANT_FIELDS)
@@ -769,7 +794,8 @@ async def update_agent(request: Request, name: str, body: AgentDefIn,
             # authority, but an agent still must not make itself undeletable.
             raise HTTPException(403, "only an admin may change the system flag")
         if not (grants or edits):
-            return await _annotated(s, row)
+            out = await _annotated(s, row)
+            return _redacted(out) if hides else out
         # Again on the validated set, just before it is written.
         scope.authorize_kyle_only(row.platform_tools, model.platform_tools)
         if grants or any(f in edits for f in ("enabled", "agent_type")):
@@ -784,7 +810,7 @@ async def update_agent(request: Request, name: str, body: AgentDefIn,
             await s.commit()
         out = await _annotated(s, row)
     await st.agent_store.reload()
-    return out
+    return _redacted(out) if hides else out
 
 
 @router.delete("/api/agents/{name}", response_model=AgentDefOut)
@@ -1025,8 +1051,11 @@ async def get_agent_version(request: Request, name: str, version: int):
             AgentVersion.version == version))).scalar_one_or_none()
     if v is None:
         raise HTTPException(404, "unknown version")
+    snapshot = v.snapshot
+    if isinstance(snapshot, dict) and await _hides_play(request):
+        snapshot = _redacted(snapshot)          # historical sections too (e.g. after an undo)
     return {"version": v.version, "changed_by": v.changed_by,
-            "changed_via": v.changed_via, "snapshot": v.snapshot,
+            "changed_via": v.changed_via, "snapshot": snapshot,
             "created_at": v.created_at.isoformat() if v.created_at else None}
 
 

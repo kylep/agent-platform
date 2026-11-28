@@ -288,6 +288,34 @@ def hide_play_section(prompt: str) -> str:
     return prompt[:span.start()] + empty + prompt[span.end():]
 
 
+PLAY_REDACTED = "(village only)"
+
+
+def redact_play_section(prompt: str) -> str:
+    """The prompt as a non-admin reader sees it under play_section_scope
+    village_only: the markers stay, the body says it is village only."""
+    if not prompt or PLAY_START not in prompt:
+        return prompt
+    return _PLAY_RE.sub(lambda _m: PLAY_START + "\n" + PLAY_REDACTED + "\n" + PLAY_END, prompt)
+
+
+def unredact_play_section(incoming: str, stored: str) -> str:
+    """A read-modify-write by a reader who only saw the redacted body puts the
+    stored section back, so a full-definition PUT never wipes it. A section
+    the writer actually changed is kept as written."""
+    if not incoming or PLAY_REDACTED not in incoming:
+        return incoming
+    try:
+        span = _play_span(incoming)
+        old = _play_span(stored or "")
+    except PlaySectionError:
+        return incoming
+    if span is None or span[1].strip("\n") != PLAY_REDACTED:
+        return incoming
+    block = old[0] if old is not None else PLAY_START + "\n" + PLAY_END
+    return incoming[:span.start()] + block + incoming[span.end():]
+
+
 def guard_play_text(text: str, max_chars: int) -> str:
     """The village textguard's full pass (NFKC, invisibles dropped,
     confusables folded, `<`/`>` removed, links refused, capped), so the text

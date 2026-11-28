@@ -570,3 +570,68 @@ async def test_changes_routes_are_admin_only(client):
                          ("post", "/api/village/changes/x/undo")):
         r = await getattr(client, method)(path)
         assert r.status_code in (401, 403), (path, r.status_code)
+
+
+# --- P2 review repairs ------------------------------------------------------------------
+
+async def test_a_retried_close_keeps_the_trial_it_just_applied(sf, seed_agent):
+    await seed(seed_agent, "pai")
+    async with sf() as s:
+        await apply_play_section(s, "pai", "walk fast")
+        await s.commit()
+    await _trial_applied_at(sf, "s0")
+    assert await section(sf) == "slower walks"
+    await closeit(sf, "s0", ["pai"])     # a restart before s0 reached `closed` settles again
+    assert await section(sf) == "slower walks"
+    assert [r.state for r in await changes(sf)] == ["applied"]
+
+
+async def test_close_skips_a_change_undone_after_it_was_read(sf, seed_agent, monkeypatch):
+    await seed(seed_agent, "pai")
+    async with sf() as s:
+        s.add(VillagePromptChange(id="p1", agent="pai", session_id="s1", section_after="new"))
+        await s.commit()
+    real = selfevo.latest_pending
+
+    async def read_then_undone(s, persona):
+        row = await real(s, persona)
+        if row is not None:      # Kyle's undo lands between the read and the claim
+            await s.execute(update(VillagePromptChange).where(VillagePromptChange.id == row.id)
+                            .values(state="undone"))
+        return row
+    monkeypatch.setattr(selfevo, "latest_pending", read_then_undone)
+    events, wrote = await selfevo.close_session(sf, "s1", RULES, ["pai"])
+    assert (events, wrote) == ([], False)
+    assert await section(sf) == ""
+    assert [r.state for r in await changes(sf)] == ["undone"]
+
+
+async def test_a_save_between_check_and_write_is_not_overwritten(sf, seed_agent, monkeypatch):
+    """The write carries the version read under the lock: a stale one is a 409."""
+    await seed(seed_agent, "pai")
+    async with sf() as s:
+        await apply_play_section(s, "pai", "mine")
+        s.add(VillagePromptChange(id="a1", agent="pai", session_id="s1", state="applied",
+                                  section_before="", section_after="mine"))
+        await s.commit()
+    real = selfevo.lock_agent
+
+    async def stale(s, persona):
+        return await real(s, persona) - 1          # someone saved after our check
+    monkeypatch.setattr(selfevo, "lock_agent", stale)
+    async with sf() as s:
+        with pytest.raises(selfevo.SelfEvoRefused, match="changed"):
+            await selfevo.undo(s, "a1", by="admin")
+    assert await section(sf) == "mine"
+
+    calls = []                                     # at close the race is retried once
+
+    async def stale_once(s, persona):
+        calls.append(1)
+        return await real(s, persona) - (1 if len(calls) == 1 else 0)
+    monkeypatch.setattr(selfevo, "lock_agent", stale_once)
+    async with sf() as s:
+        s.add(VillagePromptChange(id="p2", agent="pai", session_id="s2", section_after="newer"))
+        await s.commit()
+    await closeit(sf, "s2", ["pai"])
+    assert len(calls) == 2 and await section(sf) == "newer"

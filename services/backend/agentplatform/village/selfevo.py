@@ -33,7 +33,7 @@ import re
 import uuid
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from agentplatform.db import AgentDef, VillageEvent, VillageMark, VillagePromptChange, utcnow
 
@@ -132,7 +132,7 @@ async def latest_pending(s, persona: str) -> VillagePromptChange | None:
     return (await s.execute(select(VillagePromptChange).where(
         VillagePromptChange.agent == persona, VillagePromptChange.state == "pending")
         .order_by(VillagePromptChange.created_at.desc(), VillagePromptChange.id.desc())
-        .limit(1))).scalar_one_or_none()
+        .limit(1).execution_options(populate_existing=True))).scalar_one_or_none()
 
 
 async def pending_ids(s, persona: str) -> list[str]:
@@ -210,46 +210,82 @@ def set_trial(row: VillagePromptChange, session_id: str, op: str) -> None:
 
 
 def _due(row: VillagePromptChange, session_id: str) -> bool:
-    """An in-force trial lapses at this close unless it was renewed during it."""
+    """An in-force trial lapses at this close unless this very close applied
+    it (a retried close must not lapse a fresh trial) or it was renewed
+    during the session now closing."""
+    if row.closed_in == session_id:
+        return False
     return not (row.state == "renewed" and row.trial_session_id == session_id)
 
 
 async def in_force_trials(s, persona: str) -> list[VillagePromptChange]:
-    """Trials applied at an earlier close and still counting down."""
+    """Trials applied at an earlier close and still counting down (row-locked
+    where the database supports it)."""
     return list((await s.execute(select(VillagePromptChange).where(
         VillagePromptChange.agent == persona, VillagePromptChange.kind == "trial",
         VillagePromptChange.state.in_(TRIAL_STATES))
-        .order_by(VillagePromptChange.created_at))).scalars())
+        .order_by(VillagePromptChange.created_at).with_for_update())).scalars())
+
+
+async def _move(s, change_id: str, from_states: tuple[str, ...], **values: Any) -> bool:
+    """One conditional state transition: true only if the row was still in
+    `from_states` (Postgres row-locks it until commit, so a concurrent undo or
+    close sees the new state). Never trust a state read earlier."""
+    res = await s.execute(update(VillagePromptChange)
+                          .where(VillagePromptChange.id == change_id,
+                                 VillagePromptChange.state.in_(from_states))
+                          .values(**values).execution_options(synchronize_session=False))
+    return res.rowcount == 1
+
+
+async def lock_agent(s, persona: str) -> int:
+    """Lock the persona's AgentDef row for this transaction and return its
+    current version: every "is the section still X" check happens under the
+    lock, and the write passes the version so an intervening save is a 409."""
+    from agentplatform.agentdefs import next_version
+    await s.get(AgentDef, persona, with_for_update=True)
+    return await next_version(s, persona) - 1
 
 
 async def _settle(s, persona: str, session_id: str, cap: int, marker: str) -> bool:
     """One persona's close inside one transaction. Returns True when the agent
     prompt was written. Raises PlaySectionError for the caller to record."""
     from agentplatform.api.agent_self import apply_play_section
+    version = await lock_agent(s, persona)
     trials = await in_force_trials(s, persona)
     pending = await latest_pending(s, persona)
     due = [t for t in trials if _due(t, session_id)]
     if pending is None and not due:
         return False
     current = await current_section(s, persona)
+    now = utcnow()
+    # Claim the rows first, conditionally: a change Kyle undid a moment ago is
+    # no longer pending and is neither applied nor written.
+    if pending is not None and not await _move(s, pending.id, ("pending",), state="applied",
+                                               applied_at=now, closed_in=session_id):
+        pending = None
     # A new change ends every trial in force. A trial reverts only if the
     # section is still the one it wrote; if someone (Kyle) edited it since,
     # it is left as it is (`lapsed_skipped`).
     ending = trials if pending is not None else due
+    ending = [t for t in ending if t.closed_in != session_id
+              and await _move(s, t.id, (t.state,), state="lapsed", closed_in=session_id)]
+    if pending is None and not ending:
+        return False
     edited = bool(ending) and current != ending[-1].section_after
     base = current if (edited or not ending) else ending[0].section_before
     wrote = False
     if pending is not None or (ending and not edited):
         target = pending.section_after if pending is not None else base
-        out = await apply_play_section(s, persona, target, "village", changed_by=marker,
-                                       max_chars=cap)
+        out = await apply_play_section(s, persona, target, "village", version,
+                                       changed_by=marker, max_chars=cap)
         wrote = out["changed"]
         if pending is not None:
-            pending.state, pending.applied_at = "applied", utcnow()
-            pending.section_before, pending.agent_version = base, out["version"]
-            pending.closed_in = session_id
-    for t in ending:
-        t.state, t.closed_in = ("lapsed_skipped" if edited else "lapsed"), session_id
+            await _move(s, pending.id, ("applied",), section_before=base,
+                        agent_version=out["version"])
+    if edited:
+        for t in ending:
+            await _move(s, t.id, ("lapsed",), state="lapsed_skipped")
     return wrote
 
 
@@ -257,7 +293,8 @@ async def close_session(sf, session_id: str, rules: dict, personas: list[str] | 
                         ) -> tuple[list[c.Event], bool]:
     """T-0, after every village run is cancelled: at most one section write per
     persona, each in one transaction with its rows. A change the helper
-    refuses becomes `failed` (with the reason) and stops being played.
+    refuses becomes `failed` (with the reason) and stops being played; a save
+    that raced the close (409) is retried once first.
     Returns (the public events of this close, whether any prompt was written).
     The events are derived from the rows settled in this close, so a retried
     close returns the ones it has not emitted yet (see `unsent`)."""
@@ -270,20 +307,27 @@ async def close_session(sf, session_id: str, rules: dict, personas: list[str] | 
             VillagePromptChange.state.in_(("pending", *TRIAL_STATES))))).scalars())
     wrote = False
     for persona in sorted(names):
-        async with sf() as s:
-            try:
-                wrote = await _settle(s, persona, session_id, cap, marker) or wrote
-                await s.commit()
-                continue
-            except PlaySectionError as exc:
-                await s.rollback()
-                reason = exc.reason
+        reason = None
+        for attempt in range(2):
+            async with sf() as s:
+                try:
+                    wrote = await _settle(s, persona, session_id, cap, marker) or wrote
+                    await s.commit()
+                    reason = None
+                    break
+                except PlaySectionError as exc:
+                    await s.rollback()
+                    reason = exc.reason
+                    if exc.status != 409 or "changed" not in exc.reason:
+                        break
+        if reason is None:
+            continue
         log.warning("village: %s's section was not written at close: %s", persona, reason)
         async with sf() as s:
             pending = await latest_pending(s, persona)
             if pending is not None:
-                pending.state, pending.closed_in = "failed", session_id
-                pending.reason = f"not applied: {reason}"[:256]
+                await _move(s, pending.id, ("pending",), state="failed", closed_in=session_id,
+                            reason=f"not applied: {reason}"[:256])
                 await s.commit()
     return await unsent(sf, session_id), wrote
 
@@ -327,21 +371,28 @@ async def undo(s, change_id: str, *, by: str, max_chars: int = 1500) -> dict[str
     """Kyle's undo (§6.2). Does not commit; the caller commits and reloads the
     agent store. Writes `section_before` back only if the section is still the
     one the newest live change wrote: an edit made since is never silently
-    reverted. Raises SelfEvoRefused (409) or LookupError (404)."""
+    reverted. Every state move is conditional, so a close settling the same
+    row at once can't also apply it. Raises SelfEvoRefused (409) or
+    LookupError (404); on a raise nothing may be committed."""
     from agentplatform.api.agent_self import PlaySectionError, apply_play_section
     row = await s.get(VillagePromptChange, change_id)
     if row is None:
         raise LookupError(change_id)
+    version = await lock_agent(s, row.agent)
+    await s.refresh(row, with_for_update=True)
     if row.state not in UNDOABLE:
         raise SelfEvoRefused(f"that change is already {row.state}")
     later = list((await s.execute(select(VillagePromptChange).where(
         VillagePromptChange.agent == row.agent, VillagePromptChange.id != row.id,
         VillagePromptChange.created_at >= row.created_at,
-        VillagePromptChange.state.in_(UNDOABLE)))).scalars())
+        VillagePromptChange.state.in_(UNDOABLE)).with_for_update())).scalars())
     later = sorted((r for r in later if (r.created_at, r.id) > (row.created_at, row.id)),
                    key=lambda r: (r.created_at, r.id))
     live = [r for r in (row, *later) if r.state in LIVE_STATES]
-    version = None
+    for r in (row, *later):
+        if not await _move(s, r.id, (r.state,), state="undone"):
+            raise SelfEvoRefused("that change moved on while undoing it; reload and try again")
+    written = None
     if live:
         try:
             current = await current_section(s, row.agent)
@@ -350,12 +401,13 @@ async def undo(s, change_id: str, *, by: str, max_chars: int = 1500) -> dict[str
         if current != live[-1].section_after:
             raise SelfEvoRefused("the section was edited since this change; "
                                  "nothing was undone, edit it by hand")
-        out = await apply_play_section(s, row.agent, row.section_before, "village",
-                                       changed_by=f"undo:{by}"[:128], max_chars=max_chars)
-        version = out["version"]
-    for r in (row, *later):
-        r.state = "undone"
-    return {"id": row.id, "agent": row.agent, "state": "undone", "agent_version": version,
+        try:
+            out = await apply_play_section(s, row.agent, row.section_before, "village", version,
+                                           changed_by=f"undo:{by}"[:128], max_chars=max_chars)
+        except PlaySectionError as exc:
+            raise SelfEvoRefused(exc.reason)
+        written = out["version"]
+    return {"id": row.id, "agent": row.agent, "state": "undone", "agent_version": written,
             "dropped": [r.id for r in later]}
 
 
