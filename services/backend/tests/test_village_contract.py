@@ -168,7 +168,8 @@ def test_config_defaults():
             "planner_min_s", "planner_heartbeat_s", "runway_s", "planner_max_restarts",
             "reflection_slots", "reflection_every_min", "reflection_timeout_s",
             "final_slot_before_end_min", "reflection_memory_writes", "play_section_scope",
-            "play_section_max_chars", "prompt_edits_per_session", "rain_notice_s", "players"}
+            "play_section_max_chars", "prompt_edits_per_session", "rain_notice_s", "players",
+            "chatter"}
     assert set(c.DEFAULT_RULES) == keys
     assert len(c.OPEN_FOR_PAI) == 7
     assert {k: c.DEFAULT_RULES[k] for k in c.OPEN_FOR_PAI} == {

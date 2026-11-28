@@ -194,6 +194,12 @@ async def _set_habits(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResu
     return await ctx.ports.apply_world("set_habits", args)
 
 
+@handler("resident")
+async def _resident(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResult:
+    # The World refuses residents the caller doesn't own (residents.resident_action).
+    return await ctx.ports.apply_world("resident", args)
+
+
 @handler("note")
 async def _note(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResult:
     note_id = await ctx.ports.add_note(args["text"], list(args.get("links", [])))

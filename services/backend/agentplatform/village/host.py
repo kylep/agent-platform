@@ -418,6 +418,7 @@ class Village:
         peers = [f"- {e.actor}: {e.public_text}" for e in self.recent
                  if e.kind in ("say", "tell") and e.actor != persona and e.public_text][-10:]
         residents = [f"- {r['name']} ({r['id']}): habits {json.dumps(r['habits'])}"
+                     + (f"; wish: {r['wish']['text']}" if r.get("wish") else "")
                      for _, r in sorted(w.actors.items())
                      if r.get("owner") == persona and r["kind"] != "character"]
         menu = "\n".join(f"- {k}: {v}" for k, v in actions.ACTION_HELP.items()

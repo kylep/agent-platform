@@ -134,6 +134,7 @@ RULE_CHOICES: dict[str, tuple[str, ...]] = {
     **OPEN_FOR_PAI,
     "spectator_queue_visibility": ("next3_over_head,next5_on_click", "now_only"),
     "play_section_scope": ("village_only", "everywhere"),
+    "chatter": ("on", "off"),
 }
 
 DEFAULT_RULES: dict[str, Any] = {
@@ -162,6 +163,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "play_section_max_chars": 1500,
     "prompt_edits_per_session": 3,
     "rain_notice_s": 60,
+    "chatter": "on",               # §8: residents' templated lines; a Settings toggle
     # Phase 1 is Pai only; Phase 2 sets ["pai", "kai", "olu"] in the config row.
     "players": ["pai"],
 }

@@ -381,6 +381,9 @@ def _handle(w, a: dict, s: dict, res, habit: bool) -> None:
     if res[0] == "blocked":
         if habit:
             a["habit_steps"], a["habit"] = [], None
+            hook = w.handlers.get("habit_blocked")      # residents count blocked paths (U7)
+            if hook is not None:
+                hook(w, a, s, res[1])
             return
         a["retry"][s["id"]] = [w.tick + RETRY_TICKS, res[1]]
         _set_state(w, a, s, "blocked", res[1], res[2])

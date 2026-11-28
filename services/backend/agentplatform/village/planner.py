@@ -22,6 +22,7 @@ PRIORITY = ("step_failed", "step_blocked", "addressed", "step_done", "nearby", "
             "brief_changed", "runway", "session_state", "heartbeat")
 URGENT = frozenset({"step_failed", "step_blocked"})
 IDLE_HINT = "your hands are idle: add steps toward your goals with edit_queue, then call wait"
+WISH_HINT = "; goals done? a resident's wish (see `wishes`) is open work: build what answers it"
 FULL_LOOK_EVERY = 10          # every 10th return is a full look (bounds drift)
 SLOW_THINK_S = 20             # "thinking slowly"
 SILENT_WAIT_S = 90            # "can't think right now"
@@ -228,6 +229,8 @@ class PlannerHub:
         elif self.view.queue_seconds(me) >= self.rules["runway_s"]:
             out["next"] = "call wait again"      # the list still has work in it
         out["look" if full else "changes"] = self.view.look(me) if full else self.view.changes(me)
+        if idle and not self.stopped and (out.get("look") or {}).get("wishes"):
+            out["next"] = IDLE_HINT + WISH_HINT
         if ch.speech:
             out["speech"] = [{"from": s, "kind": k, "text": t} for s, k, t in ch.speech]
         priv = self.view.private(me) or {}

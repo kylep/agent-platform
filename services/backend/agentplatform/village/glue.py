@@ -7,7 +7,8 @@ turns a World snapshot into the spectator shape the API serves.
 """
 from typing import Any, Callable
 
-from . import social, tasks
+from . import objects as objects_unit
+from . import residents, social, tasks, weather
 from .contract import LIMITS, MAP_H, MAP_W, TICK_HZ, VIEW_RADIUS, Event
 from .mapdata import LANDMARKS, cheb
 from .materials import WORK
@@ -95,6 +96,8 @@ def install_world(world) -> None:
     for name, fn in WORLD_HANDLERS.items():
         world.register(name, fn)
     world.register("before_freeze", _before_freeze)
+    for unit in (weather, objects_unit, residents):      # U7: per-tick systems and their handlers
+        unit.install(world)
     social.install(world)
 
 
@@ -168,7 +171,10 @@ class EngineView:
             "nearby": {"people": people, "objects": objects, "loose": loose},
             "sources": sources,
             "village": {"raining": w.is_raining(), "closing": dict(w.closing),
-                        "time_left_s": max(0, (end - w.tick) // TICK_HZ) if end else None},
+                        "time_left_s": max(0, (end - w.tick) // TICK_HZ) if end else None,
+                        "weather": weather.forecast(w), "objects": objects_unit.status(w)},
+            # Residents' wishes are open-ended work for any character (plan §8).
+            "wishes": residents.wishes(w),
         }
 
     def look(self, persona: str) -> dict[str, Any]:
@@ -216,7 +222,8 @@ def _public_actor(a: dict) -> dict[str, Any]:
                        "state": s.get("state"), "blocked_reason": s.get("blocked_reason")}
                       for s in queue[:PUBLIC_STEPS]],
             "blocked_reason": blocked, "planner": a.get("planner"),
-            "thinking": a.get("planner") in ("thinking", "thinking_slowly"), "owner": a.get("owner")}
+            "thinking": a.get("planner") in ("thinking", "thinking_slowly"), "owner": a.get("owner"),
+            "wish": (a.get("wish") or {}).get("text")}
 
 
 def public_view(state: dict[str, Any]) -> dict[str, Any]:
