@@ -83,6 +83,21 @@ async def close(eng, sf, sid="se1"):
         assert (await s.get(VillageSession, sid)).state == "closed"
 
 
+async def closeit(sf, sid, personas):
+    """selfevo.close_session's public events (the engine emits them)."""
+    events, _ = await selfevo.close_session(sf, sid, RULES, personas)
+    return events
+
+
+async def logged(sf, sid, events):
+    """What the engine's emit would leave in the session's event log."""
+    async with sf() as s:
+        for e in events:
+            s.add(VillageEvent(session_id=sid, epoch="e1", tick=0, kind=e.kind, actor=e.actor,
+                               public_text=e.public_text, data=e.data))
+        await s.commit()
+
+
 async def section(sf, agent="pai"):
     async with sf() as s:
         return play_section((await s.get(AgentDef, agent)).prompt)
@@ -181,8 +196,15 @@ async def test_pending_change_reaches_the_planner_at_once_and_applies_at_close(
     async with sf() as s:
         versions_before = len(list((await s.execute(select(AgentVersion).where(
             AgentVersion.agent == "pai"))).scalars()))
+    reloads = []
+
+    class Store:
+        async def reload(self):
+            reloads.append(1)
+    village.agent_store = Store()
     await close(eng, sf)
     assert await section(sf) == "I fetch reeds early."
+    assert reloads == [1]
     rows = await changes(sf)
     assert [r.state for r in rows] == ["superseded", "applied"]
     async with sf() as s:
@@ -230,12 +252,13 @@ async def test_one_section_write_per_persona_at_close(sf, seed_agent):
         s.add(VillagePromptChange(id="t1", agent="pai", session_id="s0", kind="trial",
                                   section_before="base way", section_after="trial way",
                                   state="applied", agent_version=2))
+        await apply_play_section(s, "pai", "trial way")
         await s.commit()
         s.add(VillagePromptChange(id="p1", agent="pai", session_id="s1", kind="permanent",
                                   section_before="trial way", section_after="new way"))
         await s.commit()
         n0 = len(list((await s.execute(select(AgentVersion))).scalars()))
-    events = await selfevo.close_session(sf, "s1", RULES, ["pai"])
+    events = await closeit(sf, "s1", ["pai"])
     assert {e.kind for e in events} == {"prompt_change_lapsed", "prompt_change_applied"}
     assert await section(sf) == "new way"
     async with sf() as s:
@@ -243,8 +266,15 @@ async def test_one_section_write_per_persona_at_close(sf, seed_agent):
         t1, p1 = await s.get(VillagePromptChange, "t1"), await s.get(VillagePromptChange, "p1")
     assert (t1.state, p1.state) == ("lapsed", "applied")
     assert p1.section_before == "base way"     # undoing it never brings the trial back
-    # A retried close writes nothing more.
-    assert await selfevo.close_session(sf, "s1", RULES, ["pai"]) == []
+    # A retried close writes nothing more, and re-sends only events not logged yet.
+    again, wrote = await selfevo.close_session(sf, "s1", RULES, ["pai"])
+    assert wrote is False and {e.kind for e in again} == {e.kind for e in events}
+    await logged(sf, "s1", events[:1])
+    assert [e.kind for e in await closeit(sf, "s1", ["pai"])] == [events[1].kind]
+    await logged(sf, "s1", events[1:])
+    assert await closeit(sf, "s1", ["pai"]) == []
+    async with sf() as s:
+        assert len(list((await s.execute(select(AgentVersion))).scalars())) == n0 + 1
 
 
 async def test_close_survives_a_persona_it_cannot_write(sf, seed_agent):
@@ -252,8 +282,86 @@ async def test_close_survives_a_persona_it_cannot_write(sf, seed_agent):
     async with sf() as s:
         s.add(VillagePromptChange(agent="bot", session_id="s1", section_after="x"))
         await s.commit()
-    assert await selfevo.close_session(sf, "s1", RULES, ["bot"]) == []
-    assert [r.state for r in await changes(sf, "bot")] == ["pending"]
+    assert await closeit(sf, "s1", ["bot"]) == []             # failures are not public
+    (row,) = await changes(sf, "bot")
+    assert row.state == "failed" and "persona" in row.reason
+
+
+async def test_a_failed_change_leaves_the_brief_and_shows_on_changes(
+        sf, producer, seed_agent, admin_client):
+    eng, village, planners, _ = await live(sf, producer, seed_agent, sid="sf1")
+    rid = await look_back(sf, producer, sid="sf1")
+    await call(village, "pai", rid, "prompt", request_id="p", kind="permanent",
+               section="I stack stone neatly.")
+    assert "stack stone" in await village.planner_brief("pai")
+    async with sf() as s:                      # Kyle breaks the markers mid-session
+        row = await s.get(AgentDef, "pai")
+        row.prompt += "\n<!-- village:how-i-play -->\n"
+        await s.commit()
+    await close(eng, sf, "sf1")
+    (change,) = await changes(sf)
+    assert change.state == "failed" and "malformed" in change.reason
+    assert "stack stone" not in await village.planner_brief("pai")
+    listed = (await admin_client.get("/api/village/changes")).json()["changes"]
+    assert listed[0]["state"] == "failed" and "malformed" in listed[0]["reason"]
+
+
+async def test_a_prompt_over_broken_markers_is_refused(sf, producer, seed_agent):
+    eng, village, planners, _ = await live(sf, producer, seed_agent, sid="sf2")
+    async with sf() as s:
+        row = await s.get(AgentDef, "pai")
+        row.prompt += "\n<!-- /village:how-i-play -->\n"
+        await s.commit()
+    rid = await look_back(sf, producer, sid="sf2")
+    out = await call(village, "pai", rid, "prompt", request_id="p", kind="permanent",
+                     section="anything")
+    assert out["state"] == "refused" and "markers are broken" in out["reason"]
+    assert await changes(sf) == []
+
+
+async def test_caps_hold_for_concurrent_callers(sf, producer, seed_agent):
+    import asyncio
+    eng, village, planners, _ = await live(sf, producer, seed_agent, sid="sf3")
+    rid = await look_back(sf, producer, sid="sf3")
+    marks = await asyncio.gather(*[
+        call(village, "village-planner" if i % 2 else "pai", planners["pai"] if i % 2 else rid,
+             "mark", request_id=f"m{i}", sentence=f"moment {i}") for i in range(6)])
+    assert sorted(m["state"] for m in marks) == ["accepted"] * 3 + ["refused"] * 3
+    prompts = await asyncio.gather(*[
+        call(village, "pai", rid, "prompt", request_id=f"p{i}", kind="permanent",
+             section=f"edit {i}") for i in range(5)])
+    assert sorted(p["state"] for p in prompts) == ["accepted"] * 3 + ["refused"] * 2
+    states = sorted(r.state for r in await changes(sf))
+    assert states == ["pending", "superseded", "superseded"]
+    async with sf() as s:
+        assert len(list((await s.execute(select(VillageMark))).scalars())) == 3
+
+
+async def test_supersede_and_trial_ride_the_journal_row(sf, producer, seed_agent):
+    """The row changes commit with the journal row: a retry (served from the
+    journal) has nothing left to do."""
+    eng, village, planners, _ = await live(sf, producer, seed_agent, sid="sf4")
+    async with sf() as s:
+        s.add(VillagePromptChange(id="t1", agent="pai", session_id="old", kind="trial",
+                                  section_after="slower walks", state="applied"))
+        await s.commit()
+    rid = await look_back(sf, producer, sid="sf4")
+    await call(village, "pai", rid, "prompt", request_id="p1", kind="permanent", section="a")
+    await call(village, "pai", rid, "prompt", request_id="p2", kind="permanent", section="b")
+    out = await call(village, "pai", rid, "trial", request_id="r", change_id="t1", op="renew")
+    assert out["state"] == "accepted"
+    again = await call(village, "pai", rid, "trial", request_id="r", change_id="t1", op="renew")
+    assert again.get("repeat") is True
+    rows = {r.id: r for r in await changes(sf)}
+    assert rows["t1"].state == "renewed" and rows["t1"].trial_session_id == "sf4"
+    assert rows["t1"].section_after == "slower walks"          # the UPDATE touched only its fields
+    assert sorted(r.state for r in rows.values()) == ["pending", "renewed", "superseded"]
+    for _ in range(3):
+        eng.tick_once()
+    async with sf() as s:
+        await eng.writer.flush()
+        kinds = [e.kind for e in (await s.execute(select(VillageEvent))).scalars()]
+    assert "trial_renewed" in kinds
 
 
 # --- trials ---------------------------------------------------------------------------
@@ -263,7 +371,7 @@ async def _trial_applied_at(sf, sid: str) -> None:
         s.add(VillagePromptChange(id="t1", agent="pai", session_id=sid, kind="trial",
                                   section_after="slower walks", note="slower walks"))
         await s.commit()
-    await selfevo.close_session(sf, sid, RULES, ["pai"])
+    await closeit(sf, sid, ["pai"])
 
 
 async def test_a_trial_lapses_after_one_session(sf, seed_agent):
@@ -275,12 +383,28 @@ async def test_a_trial_lapses_after_one_session(sf, seed_agent):
     assert await section(sf) == "slower walks"
     async with sf() as s:
         assert (await selfevo.trials_public(s))[0]["tag"] == "Pai is trying slower walks"
-    events = await selfevo.close_session(sf, "s1", RULES, ["pai"])     # its one session
+    events = await closeit(sf, "s1", ["pai"])     # its one session
     assert [e.kind for e in events] == ["prompt_change_lapsed"]
     assert await section(sf) == "walk fast"
     assert [r.state for r in await changes(sf)] == ["lapsed"]
     async with sf() as s:
         assert await selfevo.trials_public(s) == []
+
+
+async def test_a_lapsing_trial_leaves_a_section_edited_since(sf, seed_agent):
+    await seed(seed_agent, "pai")
+    async with sf() as s:
+        await apply_play_section(s, "pai", "walk fast")
+        await s.commit()
+    await _trial_applied_at(sf, "s0")
+    async with sf() as s:                       # Kyle edits it by hand
+        await apply_play_section(s, "pai", "Kyle's own words", changed_by="admin")
+        await s.commit()
+    events = await closeit(sf, "s1", ["pai"])
+    assert await section(sf) == "Kyle's own words"
+    assert [r.state for r in await changes(sf)] == ["lapsed_skipped"]
+    assert [e.public_text for e in events] == [
+        "Pai's trial ended; the way to play had been edited since, so it stays"]
 
 
 async def test_a_renewed_trial_runs_exactly_one_more(sf, seed_agent):
@@ -290,12 +414,12 @@ async def test_a_renewed_trial_runs_exactly_one_more(sf, seed_agent):
         row = await selfevo.check_trial(s, "pai", "t1", "renew")
         selfevo.set_trial(row, "s1", "renew")
         await s.commit()
-    assert await selfevo.close_session(sf, "s1", RULES, ["pai"]) == []
+    assert await closeit(sf, "s1", ["pai"]) == []
     assert await section(sf) == "slower walks"
     async with sf() as s:
         with pytest.raises(selfevo.SelfEvoRefused, match="already renewed"):
             await selfevo.check_trial(s, "pai", "t1", "renew")
-    await selfevo.close_session(sf, "s2", RULES, ["pai"])
+    await closeit(sf, "s2", ["pai"])
     assert await section(sf) == ""
     assert [r.state for r in await changes(sf)] == ["lapsed"]
 
@@ -308,13 +432,13 @@ async def test_a_kept_trial_stays_and_trial_actions_check_their_target(sf, seed_
         await s.commit()
         with pytest.raises(selfevo.SelfEvoRefused, match="isn't in force yet"):
             await selfevo.check_trial(s, "pai", "t1", "keep")
-    await selfevo.close_session(sf, "s0", RULES, ["pai"])
+    await closeit(sf, "s0", ["pai"])
     async with sf() as s:
         with pytest.raises(selfevo.SelfEvoRefused, match="no trial"):
             await selfevo.check_trial(s, "kai", "t1", "keep")
         selfevo.set_trial(await selfevo.check_trial(s, "pai", "t1", "keep"), "s1", "keep")
         await s.commit()
-    assert await selfevo.close_session(sf, "s1", RULES, ["pai"]) == []
+    assert await closeit(sf, "s1", ["pai"]) == []
     assert await section(sf) == "slower walks"
     assert [r.state for r in await changes(sf)] == ["kept"]
 
@@ -378,6 +502,21 @@ async def test_clips_linked_and_unlinked_survive_close_and_undo(
     assert again.status_code == 409
 
 
+async def test_undo_refuses_when_the_section_was_edited_since(sf, seed_agent, admin_client):
+    await seed(seed_agent, "pai")
+    async with sf() as s:
+        await apply_play_section(s, "pai", "mine")
+        s.add(VillagePromptChange(id="a1", agent="pai", session_id="s1", state="applied",
+                                  section_before="", section_after="mine"))
+        await s.commit()
+        await apply_play_section(s, "pai", "Kyle's edit", changed_by="admin")
+        await s.commit()
+    r = await admin_client.post("/api/village/changes/a1/undo")
+    assert r.status_code == 409 and "edited since" in r.json()["detail"]
+    assert await section(sf) == "Kyle's edit"
+    assert [c.state for c in await changes(sf)] == ["applied"]
+
+
 async def test_undoing_a_pending_change_cancels_it(sf, seed_agent, admin_client):
     await seed(seed_agent, "pai")
     async with sf() as s:
@@ -387,7 +526,7 @@ async def test_undoing_a_pending_change_cancels_it(sf, seed_agent, admin_client)
     r = await admin_client.post("/api/village/changes/p1/undo")
     assert r.status_code == 200 and r.json()["agent_version"] is None
     assert [c.state for c in await changes(sf)] == ["undone"]
-    assert await selfevo.close_session(sf, "s1", RULES, ["pai"]) == []
+    assert await closeit(sf, "s1", ["pai"]) == []
     async with sf() as s:
         assert len(list((await s.execute(select(AgentVersion))).scalars())) == n0
     assert (await admin_client.post("/api/village/changes/nope/undo")).status_code == 404

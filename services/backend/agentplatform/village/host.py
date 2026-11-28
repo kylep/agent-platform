@@ -25,8 +25,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from agentplatform.db import (AgentDef, Run, RunState, VillageNote, VillagePromptChange, VillageRun,
-                              utcnow)
+from agentplatform.db import AgentDef, Run, RunState, VillageNote, VillageRun, utcnow
 from agentplatform.village import actions, glue, prompts, runs, selfevo, social
 from agentplatform.village import contract as c
 from agentplatform.village import reflection as R
@@ -87,6 +86,9 @@ class _Ports:
         return out
 
     # --- self-evolution (selfevo.py) ---------------------------------------------
+    # Each check runs under the persona's lock and its row changes ride the
+    # journal row's transaction (`side`), so the caps hold for a planner and a
+    # look-back calling at once, and a crash can't journal a write without them.
     async def add_mark(self, sentence: str, shared: bool) -> c.CommandResult:
         """A village_marks row at the current tick and place, committed with
         its journal row; the journaled command emits the public moment."""
@@ -94,58 +96,56 @@ class _Ports:
         w = self.v.need_world()
         if a is None:
             return actions.refused("your character is not in the village")
-        async with self.v.sf() as s:
-            try:
-                await selfevo.check_mark(s, who.persona, who.session_id)
-            except selfevo.SelfEvoRefused as exc:
-                return actions.refused(exc.reason)
-        mark = selfevo.new_mark(who.persona, who.session_id, tick=w.tick, x=a["x"], y=a["y"],
-                                sentence=sentence, shared=shared)
-        mark.id = selfevo.new_id()
-        res = await self._journal("mark", {**self.command.args, "mark_id": mark.id},
-                                  side=lambda s, _row: s.add(mark))
-        return res
+        async with self.v.persona_lock(who.persona):
+            async with self.v.sf() as s:
+                try:
+                    await selfevo.check_mark(s, who.persona, who.session_id)
+                except selfevo.SelfEvoRefused as exc:
+                    return actions.refused(exc.reason)
+            mark = selfevo.new_mark(who.persona, who.session_id, tick=w.tick, x=a["x"], y=a["y"],
+                                    sentence=sentence, shared=shared)
+            mark.id = selfevo.new_id()
+            return await self._journal("mark", {**self.command.args, "mark_id": mark.id},
+                                       side=lambda s, _row: s.add(mark))
 
     async def propose_change(self, section: str, kind: str, note: str | None,
                              mark_id: str | None) -> c.CommandResult:
         who = self.caller
-        async with self.v.sf() as s:
-            try:
-                await selfevo.check_prompt(s, who.persona, who.session_id, self.v.rules, mark_id)
-            except selfevo.SelfEvoRefused as exc:
-                return actions.refused(exc.reason)
-            before = await selfevo.current_section(s, who.persona)
-        row = selfevo.new_change(who.persona, who.session_id, before=before, section=section,
-                                 kind=kind, note=note, mark_id=mark_id)
-        row.id = selfevo.new_id()
-        res = await self._journal("prompt", {**self.command.args, "change_id": row.id},
-                                  side=lambda s, _row: s.add(row))
-        if not self.duplicate:
+        async with self.v.persona_lock(who.persona):
             async with self.v.sf() as s:
-                await selfevo.supersede(s, who.persona, row.id)
-                await s.commit()
+                try:
+                    before = await selfevo.check_prompt(s, who.persona, who.session_id,
+                                                        self.v.rules, mark_id)
+                except selfevo.SelfEvoRefused as exc:
+                    return actions.refused(exc.reason)
+                replaced = await selfevo.pending_ids(s, who.persona)
+            row = selfevo.new_change(who.persona, who.session_id, before=before, section=section,
+                                     kind=kind, note=note, mark_id=mark_id)
+            row.id = selfevo.new_id()
+
+            def side(s, _row) -> None:
+                selfevo.supersede_in(s, replaced)
+                s.add(row)
+            res = await self._journal("prompt", {**self.command.args, "change_id": row.id},
+                                      side=side)
+        if not self.duplicate:
             await self.v.sync_brief(who.persona)
         return res
 
     async def set_trial(self, change_id: str, op: str) -> c.CommandResult:
+        """The row changes with the journal row; the journaled command emits
+        the public trial_kept / trial_renewed line."""
         who = self.caller
-        async with self.v.sf() as s:
-            try:
-                await selfevo.check_trial(s, who.persona, change_id, op)
-            except selfevo.SelfEvoRefused as exc:
-                return actions.refused(exc.reason)
-        res = await self._journal("trial", self.command.args)
-        if not self.duplicate:
+        async with self.v.persona_lock(who.persona):
             async with self.v.sf() as s:
-                row = await s.get(VillagePromptChange, change_id)
-                selfevo.set_trial(row, who.session_id, op)
-                await s.commit()
-            name = selfevo.display_name(who.persona)
-            self.v.emit("trial_kept" if op == "keep" else "trial_renewed", who.persona,
-                        f"{name} keeps the new way to play" if op == "keep"
-                        else f"{name} tries the new way to play one more session",
-                        {"change_id": change_id})
-        return res
+                try:
+                    await selfevo.check_trial(s, who.persona, change_id, op)
+                except selfevo.SelfEvoRefused as exc:
+                    return actions.refused(exc.reason)
+
+            def side(s, _row) -> None:
+                selfevo.set_trial(selfevo.stub(s, change_id), who.session_id, op)
+            return await self._journal("trial", self.command.args, side=side)
 
     async def queue_edit(self, base_version: int, ops: list[dict[str, Any]]) -> c.CommandResult:
         who = self.caller
@@ -332,6 +332,11 @@ class Village:
         self.recent: deque[c.Event] = deque(maxlen=RECENT_EVENTS)
         self._status: dict[str, str] = {}
         self._briefs: dict[str, str] = {}        # persona -> brief version the planner has
+        self._locks: dict[str, asyncio.Lock] = {}
+        # A process-local agent cache to refresh after a close writes prompts.
+        # The engine reads agent rows straight from the DB and has none by
+        # default; the API and dispatcher stores refresh on their 5 s TTL.
+        self.agent_store = getattr(engine, "agent_store", None)
         self._brief_check = 0.0
         engine.open_hooks.append(self.on_open)
         engine.close_hooks.append(self.on_close)
@@ -341,6 +346,11 @@ class Village:
     @property
     def producer(self):
         return self.engine.bus.producer
+
+    def persona_lock(self, persona: str) -> asyncio.Lock:
+        """Serializes one persona's check-then-write self-evolution calls (the
+        engine is the single writer, so a process lock is enough)."""
+        return self._locks.setdefault(persona, asyncio.Lock())
 
     def need_world(self):
         if self.engine.world is None:
@@ -418,8 +428,11 @@ class Village:
             await supervisor.close()
         await runs.cancel_runs(self.sf, self.producer, row.id, reason="session closed")
         # Nothing village-related runs now: one section write per persona (§6.2).
-        for ev in await selfevo.close_session(self.sf, row.id, self.rules, self.players):
+        events, wrote = await selfevo.close_session(self.sf, row.id, self.rules, self.players)
+        for ev in events:
             self.emit(ev.kind, ev.actor, ev.public_text or "", ev.data)
+        if wrote and self.agent_store is not None:
+            await self.agent_store.reload()
         await self.engine.writer.flush()
         self.session = None
 

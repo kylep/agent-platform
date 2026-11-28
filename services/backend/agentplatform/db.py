@@ -1876,6 +1876,10 @@ class VillagePromptChange(Base):
     trial_session_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(_VG_TS, default=utcnow)
     applied_at: Mapped[datetime | None] = mapped_column(_VG_TS, nullable=True)
+    # T4 r1: the close that settled this row (its events are re-derived from it on
+    # a retried close) and, for `failed`, why the section write was refused.
+    closed_in: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(256), nullable=True)
 
 
 class VillageViewerSettings(Base):

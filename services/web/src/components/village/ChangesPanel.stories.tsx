@@ -32,6 +32,12 @@ const changes: VChange[] = [
 export const WithChanges: Story = { args: { changes } };
 export const CoreWordsFlagged: Story = { args: { changes: [changes[2]] } };
 export const OnlyFolded: Story = { args: { changes: changes.slice(3) } };
+export const FoldedExpanded: Story = { args: { changes, initialShowFolded: true } };
+export const Failed: Story = { args: { changes: [
+  { ...base, id: "c5", kind: "permanent", state: "failed", agent_version: null, applied_at: null,
+    reason: "not applied: the prompt's how-I-play markers are malformed" }] } };
+export const ConfirmUndo: Story = { args: { changes, initialAsking: "c2" } };
+export const ConfirmCancel: Story = { args: { changes, initialAsking: "c4" } };
 export const Empty: Story = { args: { changes: [] } };
 export const Loading: Story = { args: { changes: [], loading: true } };
 
@@ -39,5 +45,14 @@ export const Trials: StoryObj<typeof TrialTags> = {
   render: () => <TrialTags trials={[
     { agent: "olu", change_id: "c4", has_clip: true, tag: "Olu is trying slower walks" },
     { agent: "kai", change_id: "c2", has_clip: false, tag: "Kai is trying carving at night" },
+  ]} />,
+};
+
+export const TrialsLongText: StoryObj<typeof TrialTags> = {
+  render: () => <TrialTags trials={[
+    { agent: "olu", change_id: "c6", has_clip: true,
+      tag: "Olu is trying to walk the long way round the pond every morning so the reeds " +
+           "near the dock get a rest before the afternoon harvest" },
+    { agent: "pai", change_id: "c7", has_clip: false, tag: "Pai is trying a new way to play" },
   ]} />,
 };

@@ -71,7 +71,9 @@ VILLAGE_RUN_STATES = ("launching", "running", "done", "skipped", "failed", "canc
 KNOWLEDGE_KINDS = ("tried", "saw", "told")
 PROMPT_CHANGE_KINDS = ("permanent", "trial")
 PROMPT_CHANGE_STATES = ("pending", "applied", "reverted", "undone", "lapsed", "kept", "renewed",
-                        "superseded")   # T4: a later pending edit in the same session replaced it
+                        "superseded",       # T4: a later pending edit in the same session replaced it
+                        "lapsed_skipped",   # T4 r1: lapsed, but the section was edited since: left as is
+                        "failed")           # T4 r1: the close could not write it (reason on the row)
 
 IDLE_BINS = ("working", "blocked", "habit", "resting", "thinking_no_steps", "waiting_for")
 
