@@ -932,6 +932,9 @@ You are the **orchestrator**. You do not write product code yourself. You dispat
 - T2: the first resident use of an object built for a granted wish still claims `object_first_use` (the §3 camera cue); every other resident use is a visit with no wear.
 - T3: a crash can lose about 2 s of derived knowledge rows that were not yet flushed; those rows never reached a planner.
 - Live config: `peer_queue_visibility` is stored as `none` in the live row. Set it to `next3_in_view` at the T6 deploy.
+- P2 review: a `tell` in the same tick as `freeze` is not sealed (frozen worlds skip systems); only `PRIVATE_KEYS` strips its claim from public reads. Kafka `village.events` may carry it.
+- P2 review: `GET /api/agent-self` returns the persona's own play section unredacted to its own key.
+- T6: L6 uses natural blocks (no admin deplete path into the engine); L12 seeds via the session's real note/knowledge texts unless `SEED_TOKEN` is set; replay has no route until T7.
 
 ## Definition of done
 
