@@ -580,7 +580,8 @@ class CustomTool(Tool):
     # declared field because fastmcp's Tool forbids extras; distinct from the
     # base class's own `timeout`, which is fastmcp's execution deadline.
     timeout_seconds: int = 30
-    # The manifest declares `app_access`: exchange for a call credential.
+    # The manifest declares `app_access` or `engine`: exchange for a call
+    # credential (the API mints the right kind from the manifest).
     app_access: bool = False
 
     async def run(self, arguments: dict) -> ToolResult:
@@ -740,7 +741,7 @@ async def _mint_tool_call(tool: str, action) -> tuple[dict | None, str | None]:
     caller = _caller_headers()
     own = _own_headers()
     if not own:
-        return None, "error: this tool needs App access, and the broker has no workload identity to ask for it"
+        return None, "error: this tool needs a call credential, and the broker has no workload identity to ask for it"
     body = {"caller": {"authorization": caller.get("Authorization", ""),
                        "run_token": caller.get("X-AP-Run-Token", "")},
             "tool": tool, "action": action if isinstance(action, str) else ""}
@@ -3319,7 +3320,9 @@ def refresh_custom_tools() -> None:
             continue
         desc = m["description"]
         timeout = m["timeout_seconds"]
-        app_access = bool(m.get("app_access"))
+        # An engine client (`engine:`, the village tool) needs a per-call
+        # credential too: its engine takes the caller only from one.
+        app_access = bool(m.get("app_access") or m.get("engine"))
         params = dict(m.get("params") or {"type": "object", "properties": {}})
         params["properties"] = {**(params.get("properties") or {}), FILES_ARG: _FILES_SCHEMA}
         # Schema-only capability changes must reach fresh MCP discovery too.

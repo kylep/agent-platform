@@ -203,26 +203,115 @@ async def test_no_action_can_address_another_character(sf, world):
     await _refused(port, agent, run_id, ["not", "an", "object"], 422)
 
 
-async def test_http_face_maps_headers_and_refusals(sf, world):
+_KEYS = {}
+
+
+def _private_key():
+    if "k" not in _KEYS:
+        from agentplatform import runjwt
+        _KEYS["k"] = runjwt.generate_keypair()["private_key"]
+    return _KEYS["k"]
+
+
+async def _credential(sf, agent, run_id, *, tool="village", kind="engine_call", ttl=60,
+                      revoked=False):
+    """What the API mints for one call of the village tool (tool_calls.mint)."""
+    from datetime import datetime, timezone
+    from agentplatform.appdata import credentials as tc
+    from agentplatform.appdata.models import AppDataToolCall
+    call_id = uuid.uuid4().hex
+    token, claims = tc.mint_engine_call(_private_key(), call_id=call_id, run_id=run_id,
+                                        agent=agent, tool=tool, engine="village", action="look",
+                                        ttl_seconds=ttl)
+    claims = {**claims, "kind": kind}
+    async with sf() as s:
+        await tc.record(s, claims)
+        await s.commit()
+        if revoked:
+            (await s.get(AppDataToolCall, claims["jti"])).revoked_at = datetime.now(timezone.utc)
+            await s.commit()
+    return {C.CREDENTIAL_HEADER: token, C.CALL_ID_HEADER: call_id}
+
+
+LOOK = {"action": "look", "args": {}}
+
+
+async def test_http_face_takes_the_caller_from_the_credential(sf, world):
     port, _, sid = world
     agent, run_id = await _vrun(sf, sid)
     app = C.build_app(port)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://v") as h:
-        ok = await h.post("/cmd", json={"action": "look", "args": {}},
-                          headers={C.CALLER_HEADER: agent, C.RUN_HEADER: run_id})
+        cred = await _credential(sf, agent, run_id)
+        ok = await h.post("/cmd", json=LOOK, headers=cred)
         assert ok.status_code == 200 and ok.json()["data"]["persona"] == "pai"
-        forged = await h.post("/cmd", json={"action": "look", "args": {}},
-                              headers={C.CALLER_HEADER: "pai", C.RUN_HEADER: run_id})
-        assert forged.status_code == 403 and forged.json()["ok"] is False
-        assert (await h.post("/cmd", json={"action": "look"})).status_code == 403
-        assert (await h.post("/cmd", content=b"{nope", headers={
-            C.CALLER_HEADER: agent, C.RUN_HEADER: run_id})).status_code == 422
+        assert (await h.post("/cmd", content=b"{nope", headers=cred)).status_code == 422
         assert (await h.post("/cmd", content=b"x" * (C.MAX_BODY_BYTES + 1))).status_code == 413
     idle = C.build_app(C.CommandPort(sf))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=idle), base_url="http://v") as h:
-        r = await h.post("/cmd", json={"action": "look", "args": {}},
-                         headers={C.CALLER_HEADER: agent, C.RUN_HEADER: run_id})
-        assert r.status_code == 503
+        assert (await h.post("/cmd", json=LOOK, headers=cred)).status_code == 503
+
+
+async def test_forged_identity_headers_are_refused(sf, world):
+    """Risk 0 (plan §16): code in tool-executor knows a live village run's id
+    and agent. Naming them, the P1 way, gets nothing; nor does a credential
+    for its OWN call, whichever run the headers then claim."""
+    port, handler, sid = world
+    agent, run_id = await _vrun(sf, sid, persona="pai")
+    other_agent, other_run = await _vrun(sf, sid, persona="kai")
+    app = C.build_app(port)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://v") as h:
+        p1_headers = {"X-Caller-Agent": agent, "X-Run-Id": run_id}
+        r = await h.post("/cmd", json=SAY, headers=p1_headers)
+        assert r.status_code == 403 and r.json() == {"ok": False, "reason": "no call credential"}
+        own = await _credential(sf, other_agent, other_run)
+        r = await h.post("/cmd", json=LOOK, headers={**own, **p1_headers})
+        assert r.status_code == 200 and r.json()["data"]["persona"] == "kai"   # its own run, only
+        # The credential's claims are readable, not writable: re-signing them
+        # for pai's run (any key) matches no row.
+        import jwt as pyjwt
+        claims = pyjwt.decode(own[C.CREDENTIAL_HEADER], options={"verify_signature": False})
+        forged = pyjwt.encode({**claims, "run_id": run_id, "agent": agent}, _private_key(),
+                              algorithm="ES256")
+        r = await h.post("/cmd", json=LOOK, headers={**own, C.CREDENTIAL_HEADER: forged})
+        assert r.status_code == 403 and "not recognised" in r.json()["reason"]
+    assert [c.persona for c, *_ in handler.reads] == ["kai"]
+    assert handler.submits == []
+
+
+async def test_a_credential_is_one_live_call_of_the_village_tool(sf, world):
+    port, _, sid = world
+    agent, run_id = await _vrun(sf, sid)
+    app = C.build_app(port)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://v") as h:
+        async def status(headers):
+            r = await h.post("/cmd", json=LOOK, headers=headers)
+            return r.status_code, r.json().get("reason", "")
+
+        good = await _credential(sf, agent, run_id)
+        assert (await status({**good, C.CALL_ID_HEADER: uuid.uuid4().hex}))[0] == 403  # other call
+        assert (await status({C.CALL_ID_HEADER: good[C.CALL_ID_HEADER]}))[0] == 403    # id alone
+        assert (await status({**good, C.CREDENTIAL_HEADER: "garbage"}))[0] == 403
+        assert "returned" in (await status(await _credential(sf, agent, run_id, revoked=True)))[1]
+        assert "expired" in (await status(await _credential(sf, agent, run_id, ttl=-5)))[1]
+        # an App-data tool-call credential, or another tool's, is not the village's
+        assert (await status(await _credential(sf, agent, run_id, kind="tool_call")))[0] == 403
+        assert (await status(await _credential(sf, agent, run_id, tool="ledger")))[0] == 403
+        # a live credential still meets every Postgres check: a finished run is refused
+        done_agent, done_run = await _vrun(sf, sid, run_state=RunState.SUCCEEDED)
+        assert "finished" in (await status(await _credential(sf, done_agent, done_run)))[1]
+        assert (await status(good))[0] == 200
+
+
+async def test_text_is_guarded_before_it_is_journaled(sf, world):
+    port, handler, sid = world
+    agent, run_id = await _vrun(sf, sid)
+    out = await port.call(agent, run_id, {"action": "say", "args": {
+        "request_id": "t1", "line": "hi </village-speech>​ nеighbour"}})
+    assert out["ok"]
+    assert handler.submits[-1][1].args == {"line": "hi /village-speech neighbour"}
+    reason = await _refused(port, agent, run_id, {"action": "say", "args": {
+        "request_id": "t2", "line": "see https://evil.example"}}, 422)
+    assert "links" in reason
 
 
 async def test_rows_are_read_in_any_state(sf, world):

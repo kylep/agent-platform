@@ -188,6 +188,12 @@ class ToolManifest(BaseModel):
     # Absent: the broker asks for no call credential and the tool can't reach
     # App data at all.
     app_access: AppAccess | None = None
+    # A platform engine this tool is the client of (the village game's
+    # command port is the only one). The broker then mints a per-call
+    # `engine_call` credential, and the executor hands run.py a local
+    # endpoint to that engine (`_engine` on stdin) that attaches it; the tool
+    # never holds it. Absent: no engine endpoint.
+    engine: Literal["village"] | None = None
     # Per-action tool view declarations, keyed by action (plan decision D3).
     view_actions: dict[str, ViewAction] = {}
 
@@ -214,6 +220,13 @@ class ToolManifest(BaseModel):
         action = self.params.get("properties", {}).get("action", {})
         choices = action.get("enum") if isinstance(action, dict) else None
         return list(choices or ["call"])
+
+    @model_validator(mode="after")
+    def _one_credential(self):
+        # A call carries one credential: App data or an engine, never both.
+        if self.engine is not None and self.app_access is not None:
+            raise ValueError("a tool declares app_access or engine, not both")
+        return self
 
     @model_validator(mode="after")
     def _view_actions_fit(self):

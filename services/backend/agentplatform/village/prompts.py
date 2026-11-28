@@ -2,9 +2,12 @@
 text into tagged data (plan §10.3).
 
 Everything a persona wrote (their brief, a neighbour's speech, a told rule)
-reaches a planner only through `wrap_data`. U9 hardens that function (textguard,
-NFKC, URL refusal); callers never build the tags by hand, so hardening it is a
-one-place change.
+reaches a planner only through `wrap_data`; callers never build the tags by
+hand. Persona text was already guarded where it entered (`textguard.guard` at
+the command port: links refused, `<`/`>` gone, capped); here every string is
+cleaned again on the way out (`textguard.clean`: NFKC, invisibles dropped,
+confusables folded) and then escaped, so text that reached the world any
+other way is contained too.
 """
 import hashlib
 import json
@@ -12,8 +15,9 @@ import re
 import secrets
 import unicodedata
 
+from agentplatform.village.textguard import clean as _guard_clean
+
 _ATTR_BAD = re.compile(r"[^A-Za-z0-9_:.\-]")
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u200b-\u200f\u2028-\u202e\u2060\ufeff]")
 PERSONA_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 ATTR_MAX = 64
 
@@ -25,11 +29,11 @@ def _attr(value: object) -> str:
 
 
 def _clean(text: object) -> str:
-    return _CONTROL.sub("", unicodedata.normalize("NFKC", str(text)))
+    return _guard_clean(text)
 
 
 def escape_body(text: object, normalize: bool = True) -> str:
-    """NFKC, control and zero-width characters stripped, then & < > escaped
+    """textguard.clean (NFKC, invisibles dropped, confusables folded), then & < > escaped
     (in that order), so the body is reversible and can never form a tag.
     `normalize=False` is for text that is already clean (encoded JSON): NFKC
     after encoding would turn full-width quotes and backslashes into live ones."""

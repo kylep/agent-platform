@@ -649,3 +649,7 @@ params:
   - action
   additionalProperties: false
 timeout_seconds: 45
+# The village engine's client: the broker mints a per-call credential for
+# each call and the executor hands run.py a local endpoint that attaches it
+# (GEN-11 plan §16 risk 0). The engine takes the caller from it alone.
+engine: village

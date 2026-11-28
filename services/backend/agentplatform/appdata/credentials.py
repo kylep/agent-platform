@@ -14,6 +14,12 @@ What makes a copied credential useless:
 - `call_id` is live only between mint and return: its row here is revoked when
   the broker gets the result, and `exp` is the tool's timeout.
 
+A tool that fronts a platform engine (`engine:` in its manifest; the village
+game's command port is the only one) gets a sibling, `engine_call`: the same
+call/run/agent binding with no App scope. The executor attaches it only on the
+tool's per-call endpoint to that engine, which checks its row here; this API
+accepts no `engine_call` anywhere (`verify` takes `tool_call` by default).
+
 Kyle's page actions (Release 2) get a sibling claim set, `page_intent`: the
 principal is `kyle`, it names one intent, action, targets and budget, and it
 has no run. Its verifier branch is here so the shape is fixed; minting it from
@@ -46,6 +52,7 @@ ALGORITHM = "ES256"
 KIND_TOOL_CALL = "tool_call"
 KIND_PAGE_INTENT = "page_intent"
 KIND_VIEW_EXEC = "view_exec"
+KIND_ENGINE_CALL = "engine_call"
 HEADER = "x-ap-tool-call"
 CALL_ID_HEADER = "x-ap-tool-call-id"
 # Beyond the tool's own timeout: the executor stages files and starts the
@@ -75,6 +82,22 @@ def mint_tool_call(private_key_pem: str, *, call_id: str, run_id: str, agent: st
         "kind": KIND_TOOL_CALL, "jti": jti or uuid.uuid4().hex,
         "call_id": call_id, "run_id": run_id, "agent": agent, "tool": tool,
         "action": action, "app_scope": app_scope, "cnf": {"sa": cnf_sa},
+    }
+    return jwt.encode(claims, private_key_pem, algorithm=ALGORITHM), claims
+
+
+def mint_engine_call(private_key_pem: str, *, call_id: str, run_id: str, agent: str,
+                     tool: str, engine: str, action: str, ttl_seconds: int,
+                     jti: str | None = None) -> tuple[str, dict]:
+    """One call of an engine-fronting tool, as `agent` in `run_id`. No `cnf`:
+    the engine can't review ServiceAccount tokens, and the credential never
+    leaves the executor's process except on its way to that engine."""
+    now = int(time.time())
+    claims = {
+        "iss": ISSUER, "aud": AUDIENCE, "iat": now, "exp": now + ttl_seconds,
+        "kind": KIND_ENGINE_CALL, "jti": jti or uuid.uuid4().hex,
+        "call_id": call_id, "run_id": run_id, "agent": agent, "tool": tool,
+        "engine": engine, "action": action,
     }
     return jwt.encode(claims, private_key_pem, algorithm=ALGORITHM), claims
 
@@ -155,7 +178,14 @@ def _view_exec_shape(claims: dict) -> bool:
         and not any(k in claims for k in ("run_id", "agent", "app_scope", "intent_id")))
 
 
+def _engine_call_shape(claims: dict) -> bool:
+    return (all(_str(claims, k) for k in ("call_id", "run_id", "agent", "tool", "engine"))
+            and isinstance(claims.get("action"), str)
+            and not any(k in claims for k in ("app_scope", "principal", "sources")))
+
+
 _SHAPES = {KIND_TOOL_CALL: _tool_call_shape,
+           KIND_ENGINE_CALL: _engine_call_shape,
            KIND_PAGE_INTENT: _page_intent_shape,
            KIND_VIEW_EXEC: _view_exec_shape}
 

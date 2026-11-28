@@ -145,3 +145,20 @@ def test_scan_carries_app_access_and_refresh_re_registers_on_change(tmp_path, mo
     broker.refresh_custom_tools()
     broker.refresh_custom_tools()          # unchanged → no churn
     assert [t.app_access for t in added] == [False, True]
+
+
+def test_an_engine_client_exchanges_too(tmp_path, monkeypatch):
+    """`engine: village` (GEN-11 risk 0): the village engine takes its caller
+    only from a per-call credential, so the broker mints one like app_access."""
+    monkeypatch.setattr(broker, "_TOOLS_ROOT", tmp_path)
+    d = tmp_path / "village"
+    d.mkdir()
+    (d / "tool.yaml").write_text("name: village\ndescription: The village engine client tool.\n"
+                                 "params: {type: object, properties: {}}\nengine: village\n")
+    (d / "run.py").write_text("print('ok')\n")
+    added = []
+    monkeypatch.setattr(broker.mcp, "add_tool", added.append)
+    monkeypatch.setattr(broker.mcp.local_provider, "remove_tool", lambda name: None)
+    monkeypatch.setattr(broker, "_registered", {})
+    broker.refresh_custom_tools()
+    assert [(t.name, t.app_access) for t in added] == [("village", True)]

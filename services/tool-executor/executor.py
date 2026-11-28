@@ -22,6 +22,9 @@ PR-reviewed `run.py` as a subprocess with a minimal environment:
     attached. The credential itself stays in this process; the endpoint is
     gone when the call returns. Sending it on stdin keeps it out of
     /proc/<pid>/environ, which sibling tools running as the same uid can read.
+  - `_engine: {"url": ...}` the same way for a tool whose manifest names an
+    `engine` (the village game): a per-call local endpoint to that engine's
+    command route with the call's `engine_call` credential attached.
 
 The subprocess never sees this process's environment. Timeout and output cap
 are enforced; a non-zero exit becomes a structured error for the model.
@@ -443,7 +446,9 @@ class AppDataProxy:
             self._writers.discard(writer)
             writer.close()
 
-    async def _serve(self, reader: asyncio.StreamReader) -> tuple[int, str, bytes]:
+    async def _read_request(self, reader: asyncio.StreamReader):
+        """(method, path under this call's prefix, sep, query, headers, body),
+        or a finished (status, type, body) answer."""
         method, target, _ = (await reader.readuntil(b"\r\n")).decode("latin-1").split(" ", 2)
         headers: dict[str, str] = {}
         for _ in range(100):
@@ -466,7 +471,13 @@ class AppDataProxy:
         prefix = f"/{self.nonce}"
         if not path.startswith(prefix + "/"):
             return 404, "text/plain", b"not this call's endpoint"
-        path = path[len(prefix):]
+        return method, path[len(prefix):], sep, query, headers, body
+
+    async def _serve(self, reader: asyncio.StreamReader) -> tuple[int, str, bytes]:
+        parsed = await self._read_request(reader)
+        if len(parsed) == 3:
+            return parsed
+        method, path, sep, query, headers, body = parsed
         report_path = path == "/api/reports" and method == "POST" and self.allow_running_report
         if not (report_path or path == APP_DATA_PREFIX
                 or path.startswith(APP_DATA_PREFIX + "/")) or _escapes_prefix(path):
@@ -491,17 +502,69 @@ class AppDataProxy:
         return r.status_code, r.headers.get("content-type", "application/octet-stream"), r.content
 
 
-# The reserved stdin key carrying the per-call App-data endpoint. The model
-# controls arguments, so whatever it put under this key is dropped first: only
-# the executor names an endpoint.
+# --- the per-call engine endpoint (GEN-11 village, plan §16 risk 0) -----------
+# A tool whose manifest names an `engine` is that engine's client. The engine
+# takes its caller only from the call's `engine_call` credential, which stays
+# here; run.py gets a local endpoint that forwards its one route there with
+# the credential attached. Code elsewhere in this pod that knows a run's id
+# has nothing to present for it.
+ENGINES = {"village": os.environ.get("AP_VILLAGE_URL",
+                                     "http://agent-platform-village:8001").rstrip("/")}
+ENGINE_ROUTE = "/cmd"
+ENGINE_TIMEOUT = 60
+ENGINE_RESPONSE_CAP = 1024 * 1024
+# A seam for tests; None is a real network client.
+_engine_transport = None
+
+
+class EngineProxy(AppDataProxy):
+    """One call's endpoint to its tool's engine: `POST /<nonce>/cmd` only."""
+
+    def __init__(self, credential: CallCredential, engine_url: str):
+        super().__init__(credential)
+        self.engine_url = engine_url
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/{self.nonce}{ENGINE_ROUTE}"
+
+    async def _serve(self, reader: asyncio.StreamReader) -> tuple[int, str, bytes]:
+        parsed = await self._read_request(reader)
+        if len(parsed) == 3:
+            return parsed
+        method, path, sep, query, headers, body = parsed
+        if path != ENGINE_ROUTE or sep:
+            return 403, "text/plain", b"only this call's engine route is reachable"
+        if method != "POST":
+            return 405, "text/plain", b"method not allowed"
+        out = {k: headers[k] for k in _PROXY_HEADERS if k in headers}
+        out.update({"X-AP-Tool-Call": self.credential.token,
+                    "X-AP-Tool-Call-Id": self.credential.call_id})
+        try:
+            async with httpx.AsyncClient(base_url=self.engine_url, transport=_engine_transport,
+                                         timeout=ENGINE_TIMEOUT) as c:
+                r = await c.post(ENGINE_ROUTE, content=body, headers=out)
+        except httpx.HTTPError as e:
+            return 502, "text/plain", f"engine unreachable: {type(e).__name__}".encode()
+        if len(r.content) > ENGINE_RESPONSE_CAP:
+            return 502, "text/plain", b"engine answer too large"
+        return r.status_code, r.headers.get("content-type", "application/octet-stream"), r.content
+
+
+# The reserved stdin keys carrying a per-call endpoint. The model controls
+# arguments, so whatever it put under these is dropped first: only the
+# executor names an endpoint.
 APP_DATA_ARG = "_app_data"
+ENGINE_ARG = "_engine"
 
 
-def tool_stdin(args: dict, app_data_url: str | None) -> bytes:
-    payload = {k: v for k, v in args.items() if k != APP_DATA_ARG}
+def tool_stdin(args: dict, app_data_url: str | None, engine_url: str | None = None) -> bytes:
+    payload = {k: v for k, v in args.items() if k not in (APP_DATA_ARG, ENGINE_ARG)}
+    # The endpoint, never the credential behind it.
     if app_data_url:
-        # The endpoint, never the credential behind it.
         payload[APP_DATA_ARG] = {"url": app_data_url}
+    if engine_url:
+        payload[ENGINE_ARG] = {"url": engine_url}
     return json.dumps(payload).encode()
 
 
@@ -537,12 +600,19 @@ async def run_tool(body: RunIn):
         # message the model can correct from, not a 4xx the broker mangles.
         return {"ok": False, "error": f"arguments do not match the tool's schema: {e.message}"}
 
+    engine = manifest.get("engine")
+    if engine is not None and engine not in ENGINES:
+        return {"ok": False, "error": f"the tool names an unknown engine {engine!r}"}
     scratch = Path(tempfile.mkdtemp(prefix="tool-", dir=SCRATCH_DIR))
-    proxy = (AppDataProxy(body.credential,
-                          allow_running_report=(body.tool == "running" and
-                                                body.args.get("action") in ("brief", "report",
-                                                                            "recover_reports")))
-             if body.credential else None)
+    if body.credential is None:
+        proxy = None
+    elif engine is not None:
+        proxy = EngineProxy(body.credential, ENGINES[engine])
+    else:
+        proxy = AppDataProxy(body.credential,
+                             allow_running_report=(body.tool == "running" and
+                                                   body.args.get("action") in ("brief", "report",
+                                                                               "recover_reports")))
     try:
         in_dir, out_dir = scratch / "in", scratch / "out"
         in_dir.mkdir()
@@ -566,7 +636,10 @@ async def run_tool(body: RunIn):
         )
         try:
             out, err = await asyncio.wait_for(
-                proc.communicate(tool_stdin(body.args, proxy.url if proxy else None)),
+                proc.communicate(tool_stdin(
+                    body.args,
+                    proxy.url if proxy is not None and engine is None else None,
+                    proxy.url if proxy is not None and engine is not None else None)),
                 timeout=timeout)
         except asyncio.TimeoutError:
             _kill_group(proc)

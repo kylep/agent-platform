@@ -78,7 +78,7 @@ async def mint(request: Request, body: MintIn):
     manifest = info.manifest if info else None
     if manifest is None or manifest.internal:
         raise HTTPException(404, f"no callable tool {body.tool!r}")
-    if manifest.app_access is None:
+    if manifest.app_access is None and manifest.engine is None:
         raise HTTPException(403, f"{body.tool} declares no app_access")
     # The broker checked the grant too; the credential must not depend on it.
     frozen = getattr(request.state, "frozen_tools", None)
@@ -95,9 +95,27 @@ async def mint(request: Request, body: MintIn):
         dreaming = await active_dream(s, run_id)  # the verified caller's run; None was refused above
     if dreaming is not None and manifest.mcp_name != MEMORY_TOOL:
         raise HTTPException(403, "a dreaming run may use only its memory Tool")
+    # The village fence (GEN-11 §10.2): a village run's calls reach only the
+    # village engine, never App data.
+    from agentplatform.village.commands import village_run
+    async with st.session_factory() as s:
+        playing = await village_run(s, run_id)
+    if playing is not None and manifest.engine != "village":
+        raise HTTPException(403, "a village run may use only its village Tool")
 
     keys = await tc.keypair(st)
     call_id = uuid.uuid4().hex
+    if manifest.engine is not None:
+        token, claims = tc.mint_engine_call(
+            keys["private_key"], call_id=call_id, run_id=run_id, agent=agent,
+            tool=body.tool, engine=manifest.engine, action=body.action,
+            ttl_seconds=manifest.timeout_seconds + tc.EXP_SLACK_SECONDS)
+        async with st.session_factory() as session:
+            await tc.record(session, claims)
+            await session.commit()
+        return {"credential": token, "call_id": call_id, "jti": claims["jti"],
+                "expires_at": datetime.fromtimestamp(claims["exp"], timezone.utc).isoformat(),
+                "app_scope": []}
     async with st.session_factory() as session:
         scope = await tc.compute_app_scope(session, agent=agent, tool=body.tool,
                                            app_access=manifest.app_access)

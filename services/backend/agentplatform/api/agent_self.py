@@ -2,7 +2,6 @@
 import hashlib
 import hmac
 import re
-import unicodedata
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -249,8 +248,6 @@ PLAY_END = "<!-- /village:how-i-play -->"
 PLAY_HEADING = "## How I play the village game"
 PROMPT_MAX = 64000
 _PLAY_RE = re.compile(re.escape(PLAY_START) + r"(.*?)" + re.escape(PLAY_END), re.S)
-# Controls (bar newline and tab), zero-width and bidi characters.
-_INVISIBLE = re.compile("[\x00-\x08\x0b-\x1f\x7f​-‏‪-‮⁠-⁤﻿]")
 
 
 class PlaySectionError(Exception):
@@ -292,16 +289,15 @@ def hide_play_section(prompt: str) -> str:
 
 
 def guard_play_text(text: str, max_chars: int) -> str:
-    """Minimal structural guard so the text can never leave its markers or
-    carry tags. U9's textguard (URL refusal, closing-tag neutralizing) is the
-    full pass and runs in the engine before this."""
-    if not isinstance(text, str):
-        raise PlaySectionError(422, "section must be text")
-    text = _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
-    text = text.replace("<", "").replace(">", "").strip()
-    if len(text) > max_chars:
-        raise PlaySectionError(422, f"section is longer than {max_chars} characters")
-    return text
+    """The village textguard's full pass (NFKC, invisibles dropped,
+    confusables folded, `<`/`>` removed, links refused, capped), so the text
+    can never leave its markers, carry tags or point anywhere. The engine
+    guarded it on the way in too; this is the last check before the prompt."""
+    from agentplatform.village.textguard import TextRefused, guard
+    try:
+        return guard(text, cap=max_chars, multiline=True, field="section")
+    except TextRefused as exc:
+        raise PlaySectionError(422, exc.reason)
 
 
 def _outside(prompt: str) -> str:

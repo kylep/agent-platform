@@ -35,7 +35,11 @@ Rules of the game:
   there: its per-call App-data endpoint, dead once the call returns. It
   arrives on stdin rather than in the environment because a sibling tool
   running as the same uid can read `/proc/<pid>/environ`. `_app_data` is
-  reserved — the executor drops whatever the model put under it.
+  reserved — the executor drops whatever the model put under it. A tool that
+  declares `engine: village` (only `tools/village`) finds
+  `_engine: {"url": ...}` instead: the same kind of per-call endpoint, to the
+  village engine's command port, with the call's credential attached. The
+  engine takes the caller from that credential alone; `_engine` is reserved too.
 - Exit non-zero with a message on stderr to signal an error to the model.
 - Output is capped at 256 KiB; keep results tight and structured (JSON).
 - A new pip dependency means the executor image must be rebuilt; `tool.yaml`

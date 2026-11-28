@@ -59,6 +59,13 @@ app_access:
 """
 TIDIER_YAML = SWEEPER_YAML.replace("sweeper", "tidier").replace(
     "[read, create, delete]", "[read, create, update, delete]")
+VILLAGE_YAML = """\
+name: village
+description: The village engine client, for the engine-call credential tests.
+params: {type: object, properties: {}}
+timeout_seconds: 45
+engine: village
+"""
 PLAIN_YAML = """\
 name: plain
 description: A tool that declares no App access at all, for tests.
@@ -120,6 +127,7 @@ async def env(sf, producer, secret_store, agent_store, seed_agent, tmp_path):
     _tool(tools, "plain", PLAIN_YAML)
     _tool(tools, "sweeper", SWEEPER_YAML)
     _tool(tools, "tidier", TIDIER_YAML)
+    _tool(tools, "village", VILLAGE_YAML)
     await seed_agent("pai", description="t",
                      platform_tools=["mcp__platform__ledger", "mcp__platform__plain",
                                      "mcp__platform__sweeper", "mcp__platform__tidier"])
@@ -750,3 +758,57 @@ async def test_removing_the_fact_removes_the_scope_on_the_next_mint(env, sf):
         (await s.get(AppDataApp, app_id)).approved_version = 2
         await s.commit()
     assert _entry((await _mint(env)).json(), app_id) == []
+
+
+# --- engine calls (GEN-11 village, plan §16 risk 0) --------------------------------
+
+async def _village_caller(c):
+    keys = await c.app.state.secret_store.get(runjwt.SECRET_NAME)
+    token = runjwt.mint(keys["private_key"], run_id="run-1", agent="pai", initiated_by="kyle",
+                        tools=["mcp__platform__village", "mcp__platform__ledger"],
+                        sa_name="agent-pai", timeout_seconds=300)
+    return {"authorization": f"Bearer {PAI_SA}", "run_token": token}
+
+
+async def test_an_engine_tool_gets_an_engine_call_bound_to_the_run(env, sf):
+    r = await _mint(env, tool="village", caller=await _village_caller(env), action="look")
+    assert r.status_code == 200, r.text
+    minted = r.json()
+    claims = jwt.decode(minted["credential"], options={"verify_signature": False})
+    assert claims["kind"] == tc.KIND_ENGINE_CALL and minted["app_scope"] == []
+    assert (claims["run_id"], claims["agent"], claims["tool"], claims["engine"],
+            claims["call_id"]) == ("run-1", "pai", "village", "village", minted["call_id"])
+    assert "app_scope" not in claims and claims["exp"] - claims["iat"] == 45 + tc.EXP_SLACK_SECONDS
+    async with sf() as s:
+        row = await s.get(AppDataToolCall, minted["jti"])
+        assert (row.kind, row.tool, row.run_id, row.agent) == ("engine_call", "village", "run-1", "pai")
+    # The API itself accepts it nowhere, even from the executor.
+    assert (await env.get("/api/whoami", headers=_as_executor(minted))).status_code == 401
+    assert (await env.delete(f"/api/tool-calls/{minted['jti']}", headers=_broker())).status_code == 200
+
+
+async def test_an_engine_tool_must_be_held(env):
+    r = await _mint(env, tool="village")         # env.run_jwt does not hold village
+    assert r.status_code == 403 and "does not hold" in r.text
+
+
+async def test_a_village_run_mints_only_for_the_village_engine(env, sf):
+    from agentplatform.db import VillageRun
+    async with sf() as s:
+        s.add(VillageRun(session_id="s1", persona="pai", role="reflection", run_id="run-1",
+                         state="running"))
+        await s.commit()
+    caller = await _village_caller(env)
+    r = await _mint(env, tool="ledger", caller=caller)
+    assert r.status_code == 403 and "village" in r.text
+    assert (await _mint(env, tool="village", caller=caller)).status_code == 200
+
+
+def test_a_manifest_declares_app_access_or_an_engine_not_both():
+    import yaml
+    from agentplatform.toolregistry import ToolManifest
+    with pytest.raises(ValueError, match="not both"):
+        ToolManifest(**(yaml.safe_load(LEDGER_YAML) | {"engine": "village"}))
+    with pytest.raises(ValueError):
+        ToolManifest(**(yaml.safe_load(PLAIN_YAML) | {"engine": "elsewhere"}))
+    assert ToolManifest(**yaml.safe_load(VILLAGE_YAML)).engine == "village"
