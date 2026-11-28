@@ -94,6 +94,15 @@ def release(w, a: dict) -> None:
     a["path"], a["pgoal"] = [], None
 
 
+def end_habit(w, a: dict) -> None:
+    """Habits changed under a running habit: stop it cleanly (no event; the
+    edit's own event says what changed) so no step points at a dropped habit."""
+    if a["act"] is not None and a["act"].get("habit"):
+        release(w, a)
+    a["habit_steps"], a["habit"], a["habit_idx"] = [], None, None
+    a["habit_cool"] = {}
+
+
 def _requeue_active(w, a: dict) -> None:
     for s in a["queue"]:
         if s["state"] == "active":
@@ -457,7 +466,10 @@ def advance(w, a: dict, strict_habit: bool = True) -> None:
                     _cool(w, a)
     if a["act"] is not None:
         habit_step = a["act"]["habit"]
-        s = a["habit_steps"][0] if habit_step else _find(a, a["act"]["sid"])
+        if habit_step:
+            s = a["habit_steps"][0] if a["habit_steps"] else None
+        else:
+            s = _find(a, a["act"]["sid"])
         if s is None:
             release(w, a)
         else:

@@ -243,7 +243,7 @@ def resident_action(w, a: dict, args: dict):
         return False, "habit changes wait until the session ends", {}
     if role is not None and role != r["role"]:
         r["role"], r["habits"] = role, copy.deepcopy(ROLES[role])
-        r["habit_steps"], r["habit"] = [], None
+        tasks.end_habit(w, r)
     if args.get("look") is not None:
         r["look"] = args["look"][:LIMITS["ref"]]
     w.emit("resident_edited", a["id"], [r["id"]], f"{a['name']} changed {r['name']}",

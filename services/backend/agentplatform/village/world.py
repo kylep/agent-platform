@@ -814,7 +814,7 @@ class World:
         if errs:
             return CommandResult("refused", "; ".join(errs))
         who["habits"] = copy.deepcopy(args["habits"])
-        who["habit_steps"], who["habit"] = [], None
+        tasks.end_habit(self, who)
         self.emit("habits_edited", a["id"], [who["id"]], f"{a['name']} changed {who['name']}'s habits",
                   {"target": who["id"], "count": len(who["habits"])})
         return CommandResult("applied")

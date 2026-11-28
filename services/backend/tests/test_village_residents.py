@@ -312,3 +312,33 @@ def test_wishes_reach_the_planner_in_wait_and_the_idle_hint_points_at_them():
     assert reply["look"]["wishes"] and reply["next"].startswith(IDLE_HINT) and "wish" in reply["next"]
     public = glue.public_view(w.to_snapshot())
     assert next(r for r in public["residents"] if r["id"] == "tessa")["wish"].startswith("Tessa keeps")
+
+
+def _mid_haul(w):
+    tessa = w.actors["tessa"]
+    for _ in range(secs(60)):
+        w.step()
+        if tessa["act"] is not None and tessa["act"]["habit"]:
+            return tessa
+    raise AssertionError("Tessa never started a habit")
+
+
+def test_a_role_change_mid_haul_ends_the_running_habit_cleanly():
+    w = village()
+    tessa = _mid_haul(w)
+    assert w.apply(cmd("resident", op="edit", name="Tessa", role="sower")).state == "applied"
+    assert tessa["act"] is None and tessa["habit_steps"] == []
+    run(w, 50)                                           # no IndexError in the tick
+    assert w.check_invariants() == []
+
+
+def test_set_habits_mid_haul_ends_the_running_habit_cleanly():
+    w = village()
+    tessa = _mid_haul(w)
+    res = w.apply(cmd("set_habits", target="tessa", habits=residents.ROLES["carver"]))
+    assert res.state == "applied" and tessa["act"] is None
+    run(w, 50)
+    tessa["act"] = {"sid": "h9", "op": "walk", "habit": True, "target": "square"}
+    tessa["habit_steps"] = []                            # a stale act can't crash the tick either
+    run(w, 5)
+    assert w.check_invariants() == []
