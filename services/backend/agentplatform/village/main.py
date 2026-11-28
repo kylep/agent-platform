@@ -131,6 +131,7 @@ class Engine:
         self.live = False
         self.has_lock = False
         self.pending_close = False
+        self.open_players: list[str] | None = None     # the list the last session_open journaled
         self.last_applied_seq = 0
         self.waiters: dict[int, asyncio.Future] = {}
         self.open_hooks: list[Callable[[Any], Awaitable[None]]] = []
@@ -232,8 +233,12 @@ class Engine:
         await self.store.write_snapshot(snap)
         self.policy.reset(self.world.tick, snap.state_hash)
         self.session_id, self.session_row, self.pending_close, self.live = row.id, row, False, True
+        # The players ride the journaled command, so a join (or a sleep) is
+        # replayed exactly; host.Village launches minds for this same list.
+        self.open_players = list((await self.store.rules())["players"])
         await self.journal.system(row.id, "session_open",
-                                  {"length_min": row.length_min, "day": row.day, "kind": row.kind})
+                                  {"length_min": row.length_min, "day": row.day, "kind": row.kind,
+                                   "players": self.open_players})
         for hook in self.open_hooks:
             await hook(row)
 

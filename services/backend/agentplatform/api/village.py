@@ -240,6 +240,14 @@ async def get_config(request: Request, caller: str = Depends(ADMIN)):
                 "choices": {k: list(v) for k, v in contract.RULE_CHOICES.items()}}
 
 
+def _valid_players(value: Any) -> bool:
+    """The world seats only names like these (world.seat_players); refusing the
+    rest here means the config never says something the village ignores."""
+    from agentplatform.village.prompts import PERSONA_RE
+    return (isinstance(value, list) and 1 <= len(value) <= 6 and len(set(value)) == len(value)
+            and all(isinstance(p, str) and PERSONA_RE.match(p) for p in value))
+
+
 @router.put("/api/village/config")
 async def put_config(body: ConfigBody, request: Request, caller: str = Depends(ADMIN)):
     """Merge keys into the config row. Unknown keys and values outside a
@@ -250,6 +258,8 @@ async def put_config(body: ConfigBody, request: Request, caller: str = Depends(A
         choices = contract.RULE_CHOICES.get(key)
         if choices is not None and value not in choices:
             raise HTTPException(422, f"{key} must be one of {list(choices)}")
+        if key == "players" and not _valid_players(value):
+            raise HTTPException(422, "players must be 1-6 distinct lowercase agent names")
     async with request.app.state.session_factory() as s:
         row = await s.get(VillageConfig, 1)
         if row is None:
@@ -264,16 +274,39 @@ async def put_config(body: ConfigBody, request: Request, caller: str = Depends(A
 OPEN_STATES = ("scheduled", "live", "closing")
 
 
+class QuotaOverride(BaseModel):
+    """Simulated utilization fractions for the start gate (L9): each stands in
+    for the stored Claude snapshot's value; a key left out keeps the real one."""
+    model_config = {"extra": "forbid"}
+    seven_day: float | None = Field(None, ge=0, le=1)
+    five_hour: float | None = Field(None, ge=0, le=1)
+
+
 class TestSessionBody(BaseModel):
     length_min: int = Field(8, ge=1, le=60)
-    # Test sessions skip the quota gates unless asked not to (§4: honoured only for tests).
-    override: bool = True
+    # Test sessions skip the quota gates unless asked not to (§4: honoured only
+    # for tests). Left unset it is true, unless `quota_override` is given:
+    # simulated numbers mean "run the gates on these".
+    override: bool | None = None
+    quota_override: QuotaOverride | None = None
+
+    def quota_at_start(self, caller: str) -> dict[str, Any]:
+        numbers = (self.quota_override.model_dump(exclude_none=True)
+                   if self.quota_override is not None else {})
+        if numbers and self.override:
+            raise HTTPException(422, "override skips the gates; quota_override feeds them: pick one")
+        out: dict[str, Any] = {"override": not numbers if self.override is None else self.override,
+                               "by": caller}
+        if numbers:
+            out["quota_override"] = numbers
+        return out
 
 
 @router.post("/api/village/sessions/test")
 async def start_test_session(request: Request, body: TestSessionBody | None = None,
                              caller: str = Depends(ADMIN)):
     body = body or TestSessionBody()
+    quota_at_start = body.quota_at_start(caller)
     async with request.app.state.session_factory() as s:
         busy = (await s.execute(select(VillageSession).where(
             VillageSession.state.in_(OPEN_STATES)).limit(1))).scalar_one_or_none()
@@ -282,7 +315,7 @@ async def start_test_session(request: Request, body: TestSessionBody | None = No
         rules = await _rules(s)
         row = VillageSession(day=local_day(utcnow(), rules).isoformat(), kind="test",
                              state="scheduled", length_min=body.length_min,
-                             quota_at_start={"override": body.override, "by": caller})
+                             quota_at_start=quota_at_start)
         s.add(row)
         await s.commit()
         return session_out(row)

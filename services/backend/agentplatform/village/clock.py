@@ -91,14 +91,35 @@ class Gate:
     quota: dict[str, Any] = field(default_factory=dict)
 
 
+QUOTA_OVERRIDE_KEYS = ("seven_day", "five_hour")
+
+
+def overridden(claude: QuotaView | None, numbers: dict[str, Any] | None, now: datetime) -> QuotaView | None:
+    """L9 test sessions: `{seven_day, five_hour}` utilization fractions (0-1)
+    stand in for the stored Claude snapshot, as a fresh reading. A key left out
+    keeps the snapshot's value. The gates themselves are unchanged."""
+    if not numbers:
+        return claude
+    vals = {k: pct(float(numbers[k])) if numbers.get(k) is not None else
+            (getattr(claude, k) if claude is not None else None) for k in QUOTA_OVERRIDE_KEYS}
+    return QuotaView(vals["five_hour"], vals["seven_day"], aware(now))
+
+
 def decide_start(rules: dict[str, Any], claude: QuotaView | None, codex: QuotaView | None,
                  now: datetime, *, use_codex: bool = False, override: bool = False,
-                 requested_length: int | None = None) -> Gate:
-    """§4 "At T-0". Percents are rounded; "over" is strict, the 5h skip is `>=`."""
+                 requested_length: int | None = None,
+                 quota_override: dict[str, Any] | None = None) -> Gate:
+    """§4 "At T-0". Percents are rounded; "over" is strict, the 5h skip is `>=`.
+    `override` skips the gates; `quota_override` feeds them simulated numbers
+    (both honoured only for test sessions: the clock passes them for kind=test)."""
     lengths = rules["lengths"]
+    claude = overridden(claude, quota_override, now)
     quota = {"claude": claude.to_dict() if claude else None,
              "codex": codex.to_dict() if (use_codex and codex) else None,
              "override": override}
+    if quota_override:
+        quota["quota_override"] = {k: quota_override[k] for k in QUOTA_OVERRIDE_KEYS
+                                   if quota_override.get(k) is not None}
     normal = requested_length or lengths["normal"]
     if override:                                       # honoured only for test sessions (§4)
         return Gate("live", normal, "quota override", quota)
@@ -187,8 +208,11 @@ class SessionClock:
             return
         for row in await self.store.sessions_in(("scheduled",)):
             if row.kind == "test":                      # created by the admin API, started here
+                asked = row.quota_at_start or {}
+                numbers = asked.get("quota_override")
                 await self._open(row, rules, now, planned_start=now,
-                                 override=bool((row.quota_at_start or {}).get("override")))
+                                 override=bool(asked.get("override")),
+                                 quota_override=numbers if isinstance(numbers, dict) else None)
                 return
         if rules["auto_schedule"]:
             await self._daily(rules, now)
@@ -210,11 +234,13 @@ class SessionClock:
         await self._open(row, rules, now, planned_start=start)
 
     async def _open(self, row, rules: dict[str, Any], now: datetime, *, planned_start: datetime,
-                    override: bool = False) -> None:
+                    override: bool = False, quota_override: dict[str, Any] | None = None) -> None:
         use_codex = await self.codex_in_use()
         claude, codex = await self._gate_inputs(use_codex)
-        gate = decide_start(rules, claude, codex, now, use_codex=use_codex, override=override,
-                            requested_length=(row.length_min if row.kind == "test" else None) or None)
+        test = row.kind == "test"
+        gate = decide_start(rules, claude, codex, now, use_codex=use_codex, override=override and test,
+                            requested_length=(row.length_min if test else None) or None,
+                            quota_override=quota_override if test else None)
         if gate.state != "live":
             row = await self.store.update_session(row.id, state=gate.state, length_min=0,
                                                   planned_start=planned_start, planned_end=planned_start,

@@ -18,6 +18,7 @@ from .contract import (EVENT_KINDS, FUNCTIONS, HEARTBEAT_EVERY_TICKS, LIMITS, MA
                        TICK_HZ, TICK_S, VIEW_RADIUS, Command, CommandResult, Event, hash_state,
                        merged_rules)
 from .mapdata import BRIDGE_SITE, LANDMARKS, cheb, passable, starting_sources
+from .prompts import PERSONA_RE as _PLAYER_RE   # the API validates `players` with it too
 
 SNAPSHOT_VERSION = 1
 PLAYER_NAMES = {"pai": "Pai", "kai": "Kai", "olu": "Olu"}
@@ -59,8 +60,7 @@ class World:
             s.update({"amount": M.SOURCE_KINDS[kind]["max"], "next": None})
             self.sources[s["id"]] = s
         for pid in self.rules["players"]:
-            x, y = _START.get(pid, LANDMARKS["square"])
-            self.add_actor(pid, PLAYER_NAMES.get(pid, pid.title()), "character", x, y)
+            self._new_character(pid)
 
     # --- extension points ------------------------------------------------------
 
@@ -78,6 +78,44 @@ class World:
              "owner": owner if owner is not None else (aid if kind == "character" else None)}
         self.actors[aid] = a
         return a
+
+    def _new_character(self, pid: str) -> dict:
+        x, y = _START.get(pid, LANDMARKS["square"])
+        return self.add_actor(pid, PLAYER_NAMES.get(pid, pid.title()), "character", x, y)
+
+    def seat_players(self, players) -> list[str]:
+        """Session open: make this session's players the awake characters.
+
+        A player the world has never seen joins at its start tile as a fresh
+        character (empty queue, no goals). residents.py seeds its starter
+        residents on the next live tick; social and selfevo state is created on
+        first use. A character no longer in `players` is never deleted: it
+        sleeps where it stands, queue and carry kept, until a later session
+        names it again. Deterministic and idempotent, so replaying the
+        journaled `session_open` lands the same world. Returns who joined."""
+        want: list[str] = []
+        for pid in players if isinstance(players, list) else []:
+            if isinstance(pid, str) and _PLAYER_RE.match(pid) and pid not in want:
+                want.append(pid)
+        joined = []
+        for pid in want:
+            a = self.actors.get(pid)
+            if a is None:
+                a = self._new_character(pid)
+                joined.append(pid)
+                self.emit("character_joined", pid, [], f"{a['name']} arrived in the village",
+                          {"x": a["x"], "y": a["y"]})
+            elif a["kind"] != "character":
+                self.problems.append(f"player {pid} clashes with a {a['kind']}")
+                continue
+            if a.get("asleep"):
+                a["asleep"], a["caption"] = False, ""
+        for aid in sorted(self.actors):
+            a = self.actors[aid]
+            if a["kind"] == "character" and aid not in want and not a.get("asleep"):
+                tasks.release(self, a)
+                a["asleep"], a["caption"], a["planner"] = True, "asleep", "idle"
+        return joined
 
     # --- state ------------------------------------------------------------------
 
@@ -708,6 +746,8 @@ class World:
         order = sorted(self.actors, key=lambda i: (self.actors[i]["kind"] != "character", i))
         for aid in order:
             a = self.actors[aid]
+            if a.get("asleep"):
+                continue
             tasks.advance(self, a)
             if a["cart"] in self.objects:
                 self.objects[a["cart"]].update(x=a["x"], y=a["y"])
@@ -731,6 +771,8 @@ class World:
         a = self.actors.get(command.persona or "")
         if a is None:
             return CommandResult("refused", f"nobody called '{command.persona}' in the village")
+        if a.get("asleep"):
+            return CommandResult("refused", f"{a['name']} is asleep and not playing this session")
         if self.mode == "frozen":
             return CommandResult("refused", "the village is quiet until the next session")
         args = command.args
@@ -784,6 +826,8 @@ class World:
             self.mode, self.closing = "live", {"no_big": False, "square": False}
             for a in self.actors.values():
                 a["gathered"] = False
+            if "players" in args:      # P1 journal rows carry no list: nobody joins or sleeps
+                self.seat_players(args["players"])
             self.emit("session_opened", None, [], "the session began", {"length_min": mins})
         elif act == "no_big_jobs":
             self.closing["no_big"] = True
@@ -822,6 +866,8 @@ class World:
         self.closing["square"] = True
         for aid in sorted(self.actors):
             a = self.actors[aid]
+            if a.get("asleep"):
+                continue
             tasks.prepend(self, a, [{"op": "walk", "target": "square", "id": f"sq{self.tick}"},
                                     {"op": "say", "say": "Everyone gathers in the square.",
                                      "id": f"sq{self.tick}b"}])

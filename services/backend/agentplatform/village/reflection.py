@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 FIRST_SLOT_FLOOR_S = 5 * 60        # Pai's cron fires at 12:00; never launch before +5:00
 REGULAR_STOP_BEFORE_END_MIN = 22   # regular slots stop at T-22
 START_GRACE_S = 3 * 60             # not running within 3 min -> "busy elsewhere"
-MAX_OVERLAP = 2                    # regular reflections running at once
+MAX_OVERLAP = 2                    # look-backs (regular or final) running at once
 RESERVED_GLOBAL_SLOTS = 3          # other platform work keeps >= 3 of the 8
 FINAL_STAGGER_S = 40               # finals of different personas start this far apart
 MIN_FINAL_WINDOW_S = 120           # a final launched with less than this left is pointless
@@ -38,6 +38,17 @@ SECTION_MAX_CHARS = 1500
 ACTIVE_RUN_STATES = {"queued", "dispatched"}
 RUNNING_STATES = {"running"}
 OK_RUN_STATES = {"succeeded"}
+
+
+def village_share(global_concurrency: int) -> int:
+    """Run slots the village may hold at once: the rest stay for other work (§6, risk 3)."""
+    return max(0, int(global_concurrency) - RESERVED_GLOBAL_SLOTS)
+
+
+def reflection_cap(global_concurrency: int, planners: int) -> int:
+    """Look-backs allowed at once next to `planners` held planner runs. At
+    AP_GLOBAL_CONCURRENCY=8 with three players: share 5 - 3 planners = 2."""
+    return max(0, min(MAX_OVERLAP, village_share(global_concurrency) - planners))
 
 
 @dataclass(frozen=True)
@@ -188,8 +199,9 @@ class ReflectionScheduler:
     `await close()` at T-0. Pure state machine over ReflectionHost; no timers."""
 
     def __init__(self, host: ReflectionHost, rules: dict[str, Any], length_min: int,
-                 players: list[str] | None = None):
+                 players: list[str] | None = None, max_active: int = MAX_OVERLAP):
         self.host = host
+        self.max_active = max_active      # finals included: they wait for a free place
         self.rules = rules
         self.length_s = length_min * 60
         self.plan = slot_plan(rules, length_min, players)
@@ -212,14 +224,24 @@ class ReflectionScheduler:
             key = (slot.persona, slot.name)
             if slot.offset_s > elapsed_s or key in self.handled:
                 continue
+            if slot.final and self._final_waits(slot, elapsed_s):
+                continue       # staggered: retried on the next poll while time allows
             self.handled.add(key)
             await self._start(slot, elapsed_s)
+
+    def _full(self, persona: str) -> bool:
+        """No place for `persona`'s look-back (its own running one would be replaced)."""
+        return len([p for p in self.active if p != persona]) >= self.max_active
+
+    def _final_waits(self, slot: Slot, elapsed_s: float) -> bool:
+        return self._full(slot.persona) and self.length_s - elapsed_s >= MIN_FINAL_WINDOW_S
 
     async def _start(self, slot: Slot, elapsed_s: float) -> None:
         persona = slot.persona
         if slot.final:
             if self.length_s - elapsed_s < MIN_FINAL_WINDOW_S:
-                return await self._skip(slot, "too little time left")
+                return await self._skip(slot, "too many look-backs at once" if self._full(persona)
+                                        else "too little time left")
             # A regular reflection still running would block the final: the final wins.
             old = self.active.get(persona)
             if old is not None:
@@ -229,7 +251,7 @@ class ReflectionScheduler:
                 return await self._skip(slot, "the moment passed")
             if persona in self.active:
                 return await self._skip(slot, f"{_name(persona)} was still in the last look-back")
-            if len(self.active) >= MAX_OVERLAP:
+            if len(self.active) >= self.max_active:
                 return await self._skip(slot, "too many look-backs at once")
             if await self.host.free_global_slots() < RESERVED_GLOBAL_SLOTS:
                 return await self._skip(slot, "the platform was busy")

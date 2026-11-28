@@ -182,6 +182,7 @@ from .quota import Quota
 from .quota_in import QuotaIn
 from .quota_in_limits import QuotaInLimits
 from .quota_ok import QuotaOk
+from .quota_override import QuotaOverride
 from .quota_reading import QuotaReading
 from .quota_window import QuotaWindow
 from .rapid_chat_area_in import RapidChatAreaIn
@@ -672,6 +673,7 @@ __all__ = (
     "QuotaIn",
     "QuotaInLimits",
     "QuotaOk",
+    "QuotaOverride",
     "QuotaReading",
     "QuotaWindow",
     "RapidChatAreaIn",

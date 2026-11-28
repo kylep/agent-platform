@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select, update
 
 from agentplatform import materialize
-from agentplatform.db import Run, RunState, VillageNote, VillagePlannerCycle, VillageRun, VillageSession
+from agentplatform.db import Run, RunState, VillageConfig, VillageNote, VillagePlannerCycle, VillageRun, VillageSession
 from agentplatform.events import FakeProducer
 from agentplatform.village import host, main as village_main
 from agentplatform.village.commands import Refused
@@ -61,6 +61,9 @@ def _ticks(eng, n):
 
 async def test_a_test_session_runs_end_to_end(sf, producer, seed_agent, launches):
     await seed_agent("pai", prompt=PAI_PROMPT, platform_tools=["mcp__platform__village"])
+    async with sf() as s:                             # the Phase 1 shape: Pai alone
+        s.add(VillageConfig(id=1, rules={"players": ["pai"]}))
+        await s.commit()
     now, mono = Now(T0), [0.0]
     eng = Engine(sf, producer, lock=NullLock(), now=now, quota=_no_quota, codex_in_use=_no_codex)
     await eng.acquire_lock_once()
@@ -215,7 +218,7 @@ async def test_main_boots_on_sqlite_and_runs_a_session(tmp_path, monkeypatch, la
                 break
             await asyncio.sleep(0.02)
         assert eng.live and eng.world.tick > 4
-        assert [s["agent"] for s, _ in launches] == ["village-planner"]
+        assert [s["agent"] for s, _ in launches] == ["village-planner"] * 3   # pai, kai, olu
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

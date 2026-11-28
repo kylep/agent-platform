@@ -89,7 +89,7 @@ SYSTEM_ACTIONS = ("session_open", "no_big_jobs", "walk_to_square", "freeze",
 EVENT_KINDS = (
     # session lifecycle and clock
     "session_opened", "session_closing", "session_closed", "no_big_jobs", "walk_to_square",
-    "quota_close", "heartbeat",
+    "quota_close", "heartbeat", "character_joined",
     # steps and queues
     "step_started", "step_done", "step_failed", "step_blocked", "step_unblocked",
     "step_skipped", "queue_edited", "command_refused", "plan_dropped",
@@ -167,8 +167,9 @@ DEFAULT_RULES: dict[str, Any] = {
     "prompt_edits_per_session": 3,
     "rain_notice_s": 60,
     "chatter": "on",               # §8: residents' templated lines; a Settings toggle
-    # Phase 1 is Pai only; Phase 2 sets ["pai", "kai", "olu"] in the config row.
-    "players": ["pai"],
+    # §13: all three from Phase 2 (P1 ran ["pai"]). A name missing from the
+    # world joins at the next session open; a name dropped from here sleeps.
+    "players": ["pai", "kai", "olu"],
 }
 
 

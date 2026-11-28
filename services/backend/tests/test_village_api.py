@@ -96,7 +96,7 @@ async def test_stop_pulls_a_live_sessions_end_in(admin_client, sf):
 
 async def test_state_reads_the_real_world_snapshot_shape(admin_client, sf):
     from agentplatform.village.world import new_world
-    w = new_world()
+    w = new_world({"players": ["pai"]})
     w.actors["pai"]["section"] = TOKEN
     w.actors["pai"]["goals"] = [TOKEN]
     w.actors["pai"]["caption"] = "fetching wood"

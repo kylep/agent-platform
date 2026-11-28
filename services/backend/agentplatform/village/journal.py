@@ -125,6 +125,14 @@ class Journal:
             self._sent.add((session_id, action))
         return bool(n)
 
+    async def system_args(self, session_id: str, action: str) -> dict[str, Any] | None:
+        """The args of the first `action` system command of a session (None if never sent)."""
+        async with self.sf() as s:
+            row = (await s.execute(select(VillageCommand.args).where(
+                VillageCommand.session_id == session_id, VillageCommand.source == "system",
+                VillageCommand.action == action).order_by(VillageCommand.seq).limit(1))).first()
+        return None if row is None else dict(row[0] or {})
+
     async def find(self, run_id: str | None, request_id: str | None) -> Command | None:
         if not run_id or not request_id:
             return None

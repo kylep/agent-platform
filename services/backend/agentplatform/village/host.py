@@ -386,7 +386,7 @@ class Village:
 
     async def _start(self, row, *, fresh: bool) -> None:
         self.rules = await self.engine.store.rules()
-        self.players = list(self.rules["players"])
+        self.players = await self._session_players(row, fresh)
         self.session, self._status, self._briefs = row, {}, {}
         await social.open_desk(self.desk, self.sf, row.id, self.players)
         self.hub = PlannerHub(self.view, self.rules, session_id=row.id, clock=self.clock)
@@ -394,8 +394,11 @@ class Village:
             self.sf, self.producer, session_id=row.id, personas=self.players,
             prompt_for=self.planner_prompt, rules=self.rules, emit=self.emit, hub=self.hub,
             clock=self.clock, timeout_seconds=runs.clamp_timeout(row.length_min * 60 + PLANNER_MARGIN_S))
-        self.scheduler = R.ReflectionScheduler(_ReflectionHost(self), self.rules, row.length_min,
-                                               self.players)
+        # One planner per player for the whole session; look-backs share what
+        # is left of the village's part of AP_GLOBAL_CONCURRENCY (§6, risk 3).
+        self.scheduler = R.ReflectionScheduler(
+            _ReflectionHost(self), self.rules, row.length_min, self.players,
+            max_active=R.reflection_cap(self.global_concurrency, len(self.players)))
         if fresh:
             for p in self.players:
                 await self.engine.journal.submit(row.id, "system", "start_tomorrow", {}, persona=p)
@@ -408,6 +411,16 @@ class Village:
         elapsed = self.elapsed_s()
         self.scheduler.handled |= {(s.persona, s.name) for s in self.scheduler.plan
                                    if s.offset_s <= elapsed}
+
+    async def _session_players(self, row, fresh: bool) -> list[str]:
+        """The players the session's journaled `session_open` seated, so the
+        minds match the world even if the config row changed mid-session (P1
+        rows carry no list: fall back to the rules)."""
+        players = self.engine.open_players if fresh else None
+        if players is None:
+            args = await self.engine.journal.system_args(row.id, "session_open")
+            players = (args or {}).get("players")
+        return list(players if isinstance(players, list) else self.rules["players"])
 
     async def sweep(self) -> None:
         """Boot: cancel runs a crash left alive past their session's close."""
