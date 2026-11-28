@@ -388,6 +388,9 @@ class Village:
         self.rules, self.players = await self._session_rules(row, fresh)
         self.session, self._status, self._briefs = row, {}, {}
         await social.open_desk(self.desk, self.sf, row.id, self.players)
+        sealed = social.drain_private(self.engine.world)
+        if not fresh:   # replayed ticks: the same knowledge, deduped against saved rows
+            self.desk.observe(self.engine.world, sealed)
         self.hub = PlannerHub(self.view, self.rules, session_id=row.id, clock=self.clock)
         # One planner per player, never more than the village's share of
         # AP_GLOBAL_CONCURRENCY leaves room for (the config API refuses more).
@@ -480,7 +483,10 @@ class Village:
         self.session = None
 
     def on_events(self, events: list[c.Event]) -> None:
-        self.desk.observe(self.engine.world, events)
+        # Private fields come from the world's sealed buffer, not the public events.
+        # Until the desk is open for the live session the buffer keeps them.
+        if self.desk.session_id is not None and self.desk.session_id == self.engine.session_id:
+            self.desk.observe(self.engine.world, social.drain_private(self.engine.world))
         hub = self.hub
         if hub is not None:
             hub.feed(events)

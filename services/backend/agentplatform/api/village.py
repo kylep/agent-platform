@@ -55,6 +55,8 @@ PRIVATE_KEYS = frozenset({
     "notes", "note", "knowledge", "brief", "persona_brief", "wait_delta", "delta",
     "section", "section_before", "section_after", "how_i_play", "play_section",
     "prompt", "private", "memory", "mark_sentence",
+    # sealed off events by village/social.py; listed again as defence in depth
+    "claim", "witnesses",
 })
 MAX_PUBLIC_STEPS = 5
 

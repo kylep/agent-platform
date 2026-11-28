@@ -174,8 +174,49 @@ def _end(w, soc: dict, iid: str, final: str) -> None:
     soc["cooldown"][_pair(inv["from"], inv["to"])] = w.tick + _ticks(INVITE_COOLDOWN_S)
 
 
+# --- the private channel ---------------------------------------------------------------
+# A `tell` claim (and who heard it), and the claim and witnesses of a rule outcome,
+# are what becomes listeners' private knowledge. They are emitted by tasks/world
+# with the event; `seal` moves them off the public event (which goes to the
+# writer, the bus, the events API and SSE) into an in-memory buffer only the host
+# reads. Replay re-applies the journaled commands, so recovery refills the buffer
+# exactly as the live run did.
+
+PRIVATE_EVENT_FIELDS = {"tell": ("claim", "rule_key", "witnesses"),
+                        "rule_outcome": ("claim", "witnesses"),
+                        "guess_resolved": ("claim", "witnesses")}
+PRIVATE_BUFFER_CAP = 5000
+
+
+def _buffer(w) -> list:
+    return w.__dict__.setdefault("_social_private", [])     # never in to_snapshot()
+
+
+def seal(w) -> None:
+    out = getattr(w, "_out", [])
+    buf = _buffer(w)
+    for ev in out:
+        keys = PRIVATE_EVENT_FIELDS.get(ev.kind, ())
+        if not any(k in ev.data for k in keys):
+            continue
+        buf.append(type(ev)(ev.tick, ev.kind, ev.actor, list(ev.subjects), ev.public_text, dict(ev.data)))
+        for k in keys:
+            ev.data.pop(k, None)
+    del buf[:-PRIVATE_BUFFER_CAP]
+
+
+def drain_private(w) -> list:
+    """The sealed events since the last drain (full data, private)."""
+    if w is None:
+        return []
+    buf = _buffer(w)
+    got, buf[:] = list(buf), []
+    return got
+
+
 def tick(w) -> None:
-    """Per-tick system: meet, wait (≤ invite_wait_s while someone is there), lapse, expire."""
+    """Per-tick system: seal private fields, then meet, wait (≤ invite_wait_s
+    while someone is there), lapse, expire."""
     soc = state(w)
     wait = _ticks(LIMITS["invite_wait_s"])
     for key in [k for k, until in soc["cooldown"].items() if w.tick >= until]:
@@ -222,6 +263,7 @@ def tick(w) -> None:
         elif w.tick - (inv["answered_at"] or inv["at"]) >= _ticks(INVITE_EXPIRE_S):
             _end(w, soc, iid, "expired")
     _wait_for_cap(w, soc, wait)
+    seal(w)
 
 
 def _wait_for_cap(w, soc: dict, wait: int) -> None:

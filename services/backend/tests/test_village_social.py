@@ -47,6 +47,12 @@ def invites(w):
     return social.state(w)["invites"]
 
 
+def sealed(w):
+    """One tick (the social system seals private fields), then the private buffer."""
+    w.step()
+    return social.drain_private(w)
+
+
 # --- invitations and shared visits ------------------------------------------------------
 
 def test_no_visit_unless_chosen():
@@ -289,7 +295,7 @@ def test_tell_creates_told_knowledge_only_for_listeners_in_view():
             "rule_key": "reed_rope"})
     desk = social.PrivateDesk()
     desk.open("s1")
-    desk.observe(w, w.drain_events())
+    desk.observe(w, sealed(w))
     view = glue.EngineView(lambda: w, desk=desk)
     kai = view.private("kai")
     assert kai["knowledge"] == [{"kind": "told", "text": "reed rope snaps under a cart",
@@ -307,7 +313,7 @@ def test_rule_outcomes_become_tried_and_saw_rows():
     w.emit("rule_outcome", "pai", ["o1"], "the rope snapped under the cart",
            {"rule_key": "reed_rope", "ok": False, "claim": "reed rope does not hold a loaded cart",
             "witnesses": w.in_view(w.actors["pai"])})
-    rows = social.knowledge_rows(w, w.drain_events())
+    rows = social.knowledge_rows(w, sealed(w))
     assert {(r["agent"], r["kind"]) for r in rows} == {("pai", "tried"), ("kai", "saw")}
 
 
@@ -375,7 +381,7 @@ async def test_desk_flushes_rows_and_load_skips_notes_already_shown(sf):
     assert desk.take("pai", w)["reminders"] == ["old", "newer"]
     w.actors["kai"]["x"], w.actors["kai"]["y"] = LANDMARKS["dock"]
     ops(w, {"op": "tell", "line": "hi", "claim": "clay must dry"})
-    desk.observe(w, w.drain_events())
+    desk.observe(w, sealed(w))
     await desk.flush(sf)
     async with sf() as s:
         rows = list((await s.execute(select(VillageKnowledge))).scalars())
@@ -508,7 +514,7 @@ def test_knowledge_is_deduped_capped_per_teller_and_paced_per_reply():
     for i in range(social.TOLD_PER_TELLER + 10):
         _tell(w, f"claim {i}")
         _tell(w, f"claim {i}")                     # repeats add nothing
-    desk.observe(w, w.drain_events())
+    desk.observe(w, sealed(w))
     assert len(desk.rows) == social.TOLD_PER_TELLER
     got = []
     while True:
@@ -537,7 +543,7 @@ def test_reopening_the_same_session_keeps_unsaved_state():
     note = {"id": "n1", "agent": "pai", "text": "here again", "links": ["kai"]}
     desk.open("s1", [note])
     _tell(w, "clay must dry", persona="kai")
-    desk.observe(w, w.drain_events())
+    desk.observe(w, sealed(w))
     assert desk.take("pai", w)["reminders"] == ["here again"]
     desk.open("s1", [note])                       # resume before any flush
     assert desk.take("pai", w)["reminders"] == []
@@ -552,10 +558,104 @@ async def test_dedupe_and_caps_survive_a_process_restart(sf):
     desk = social.PrivateDesk()
     await social.open_desk(desk, sf, "s1", ["pai", "kai", "olu"])
     _tell(w, "reed rope snaps")
-    desk.observe(w, w.drain_events())
+    desk.observe(w, sealed(w))
     await desk.flush(sf)
     fresh = social.PrivateDesk()
     await social.open_desk(fresh, sf, "s1", ["pai", "kai", "olu"])
     _tell(w, "reed rope snaps")
-    fresh.observe(w, w.drain_events())
+    fresh.observe(w, sealed(w))
     assert fresh.rows == [] and fresh.gained == {"kai": 1} and fresh.told_by == {"pai": 1}
+
+
+# --- the tell claim stays private ----------------------------------------------------------------------
+
+def test_a_tell_claim_never_reaches_the_public_event_or_the_events_api():
+    from agentplatform.api.village import event_out
+    from agentplatform.db import VillageEvent
+    w = world()
+    secret = "ZQX-told-claim-token"
+    ops(w, {"op": "tell", "line": "a word about rope", "claim": secret, "rule_key": "reed_rope"})
+    evs = run(w, 3)
+    (tell,) = [e for e in evs if e.kind == "tell"]
+    assert tell.public_text == "a word about rope"
+    assert set(tell.data) == {"line"}
+    assert secret not in repr([e.to_dict() for e in evs]) + repr(w.to_snapshot())
+    row = VillageEvent(seq=1, session_id="s1", tick=1, kind="tell", actor="pai",
+                       data={"line": "x", "claim": secret, "witnesses": ["kai"]})
+    assert secret not in repr(event_out(row)) and "witnesses" not in event_out(row)["data"]
+    # ...yet the listener still learns it
+    desk = social.PrivateDesk()
+    desk.open("s1")
+    ops(w, {"op": "tell", "line": "again", "claim": secret})
+    desk.observe(w, sealed(w))
+    assert [k["text"] for k in desk.take("kai", w)["knowledge"]] == [secret]
+
+
+def test_rule_outcomes_are_sealed_too():
+    w = world()
+    w.emit("rule_outcome", "pai", [], "the rope snapped", {"rule_key": "reed_rope", "ok": False,
+                                                           "claim": "hidden", "witnesses": ["kai"]})
+    (ev,) = [e for e in run(w, 1) if e.kind == "rule_outcome"]
+    assert "claim" not in ev.data and "witnesses" not in ev.data and ev.data["rule_key"] == "reed_rope"
+
+
+# --- recovery yields the same knowledge as an uninterrupted run ------------------------------------------
+
+async def _engine(sf, producer):
+    from agentplatform.village import host
+    from agentplatform.village.main import Engine, NullLock
+    from tests.test_village_e2e import _no_codex, _no_quota
+    from tests.test_village_store import T0, Now
+    eng = Engine(sf, producer, lock=NullLock(), now=Now(T0), quota=_no_quota, codex_in_use=_no_codex)
+    await eng.acquire_lock_once()
+    await eng.boot()
+    return eng, host.attach(eng, global_concurrency=8)
+
+
+async def _told_rows(sf):
+    from agentplatform.db import VillageKnowledge
+    async with sf() as s:
+        return sorted((r.agent, r.text) for r in (await s.execute(select(VillageKnowledge))).scalars())
+
+
+async def test_a_tell_applied_but_not_flushed_before_a_crash_is_recovered_once(sf, producer):
+    from agentplatform.db import VillageSession
+    eng, village = await _engine(sf, producer)
+    async with sf() as s:
+        s.add(VillageSession(id="t9", day="2026-11-28", kind="test", state="scheduled",
+                             length_min=30, quota_at_start={"override": True}))
+        await s.commit()
+    await eng.clock.poll()
+    assert eng.live and set(eng.world.actors) >= {"pai", "kai"}
+    w = eng.world           # (no direct edits: replay must see the same world)
+    sid = eng.session_id
+
+    async def tell(claim):
+        await eng.journal.submit(sid, "planner", "edit_queue", {
+            "base_version": w.actors["pai"]["queue_version"],
+            "ops": [{"op": "tell", "line": "listen", "claim": claim}]}, persona="pai")
+        for _ in range(3):
+            eng.tick_once()
+        await eng.writer.flush()          # events and apply ticks reached the DB; the desk did not
+
+    await tell("saved before the crash")
+    await village.desk.flush(sf)
+    await tell("lost in the crash")
+    assert {r["text"] for r in village.desk.rows} == {"lost in the crash"}    # derived, never flushed
+    uninterrupted = sorted((who, text) for who in ("kai", "olu")
+                           for text in ("saved before the crash", "lost in the crash"))
+    assert await _told_rows(sf) == sorted(r for r in uninterrupted if "saved" in r[1])
+
+    # crash: a new engine process boots from the snapshot + journal and resumes the session.
+    # Replayed ticks (or, for the last command, the first live tick) refill the sealed
+    # buffer; the desk dedupes against the rows already saved.
+    eng2, village2 = await _engine(sf, producer)
+    await village2.resume()
+    for _ in range(3):
+        eng2.tick_once()
+    await village2.desk.flush(sf)
+    assert await _told_rows(sf) == uninterrupted                              # recovered, not doubled
+    for _ in range(5):
+        eng2.tick_once()
+    await village2.desk.flush(sf)
+    assert await _told_rows(sf) == uninterrupted
