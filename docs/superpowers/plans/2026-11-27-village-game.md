@@ -897,7 +897,7 @@ You are the **orchestrator**. You do not write product code yourself. You dispat
   - **At close:** apply pending sections via `apply_play_section`, one AgentVersion per persona with `changed_via=village`.
   - **UI `[ui]`:** a Changes/undo API and Village panels.
   - **Tests:** `test_village_selfevo.py`.
-- [ ] **T5 Three players.**
+- [x] **T5 Three players.** (commits `cf74290`, `55656a1`)
   - **Joining:** add kai and olu to an existing world (a new-player join path in `world.py`/`glue.py`) and set `players` to [pai, kai, olu].
   - **Grants:** grant `mcp__platform__village` to kai and olu (an admin PUT of the full definition).
   - **Planners:** one planner per player.
