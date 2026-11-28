@@ -337,10 +337,16 @@ async def apply_play_section(s, agent: str, new_text: str, changed_via: str = "v
                              expected_version: int | None = None, *,
                              changed_by: str = "system:village", max_chars: int = 1500) -> dict:
     """Replace ONLY the text between the how-I-play markers of `agent`'s prompt
-    (appending the section the first time), write one AgentVersion and bump
-    `authorization_generation` as any prompt change must. Refuses any result
-    that differs outside the markers. Does not commit: the caller commits and
-    reloads the agent store. Returns {version, before, after, changed}."""
+    (appending the section the first time) and write one AgentVersion. Refuses
+    any result that differs outside the markers. Does not commit: the caller
+    commits and reloads the agent store. Returns {version, before, after, changed}.
+
+    It does NOT bump `authorization_generation`: the generation revokes runs
+    when authority changes (grants, enabled, agent_type, as the admin PUT
+    does), and a section write changes none. Bumping it would fail every
+    queued run and 403 every running run of the persona at each village close,
+    undo or trial lapse. Under play_section_scope=everywhere the section is
+    prompt text a run reads at its start, still not authority."""
     row = await s.get(AgentDef, agent, with_for_update=True)
     if row is None:
         raise PlaySectionError(404, "unknown agent")
@@ -363,7 +369,6 @@ async def apply_play_section(s, agent: str, new_text: str, changed_via: str = "v
     if new == old:
         return {"version": version, "before": before, "after": text, "changed": False}
     row.prompt = new
-    row.authorization_generation = (row.authorization_generation or 0) + 1
     version += 1
     s.add(AgentVersion(agent=agent, version=version, snapshot=snapshot_of(row),
                        changed_by=changed_by[:128], changed_via=changed_via[:32]))

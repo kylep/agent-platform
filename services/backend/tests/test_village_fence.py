@@ -196,7 +196,7 @@ async def test_play_section_appends_then_replaces_only_between_markers(sf, seed_
         row = await s.get(AgentDef, "pai")
         assert row.prompt.startswith(BASE_PROMPT) and AS.PLAY_START in row.prompt
         assert AS.play_section(row.prompt) == "I fetch stone first."
-        assert row.authorization_generation == gen + 1
+        assert row.authorization_generation == gen      # a section write changes no authority
         out = await AS.apply_play_section(s, "pai", "Rest <b>more</b>.​", changed_by="run:x")
         await s.commit()
     assert out["before"] == "I fetch stone first." and out["after"] == "Rest bmore/b."
