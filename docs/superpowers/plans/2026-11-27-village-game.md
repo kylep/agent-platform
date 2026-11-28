@@ -874,7 +874,7 @@ You are the **orchestrator**. You do not write product code yourself. You dispat
 
 ### Phase 2: all three personas
 
-- [ ] **T1 Hardening seam (opus, U9).**
+- [x] **T1 Hardening seam (opus, U9).** (commits `a3339fe`, `82f23de`; risk 0 closed: per-call `engine_call` credential, headers no longer trusted)
   - **Files:** `textguard.py`, the wrapping in `prompts.py`, `tools/village/run.py`, the executor-side per-call credential, and the identity check in `village/commands.py`.
   - **textguard:** caps, URL refusal, and invisible and confusable stripping. Apply it to every peer-authored string and to play-section text, replacing `apply_play_section`'s minimal guard.
   - **Close risk 0 (§16):** bind the command port to a per-call credential that the tool-executor attaches (the `_app_data` per-call proxy pattern, `tools/README.md` l.36-37). The engine verifies it, so code in tool-executor can't forge another run's identity.
