@@ -53,7 +53,7 @@ HANDWRITTEN = {"snapshot_ui_document"}
 
 @pytest.fixture(scope="module")
 def tools(spec):
-    """The DEFAULT (admin-off) tool surface — the 208-tool KEEP set."""
+    """The DEFAULT (admin-off) tool surface — the 206-tool KEEP set."""
     return build_tools(spec, admin_tools=False)
 
 
@@ -185,11 +185,11 @@ async def test_backup_resource_forwards_admin_and_returns_only_ciphertext(spec, 
 
 def test_everything_else_is_a_tool(spec, tools):
     """The default surface, by construction: exactly the operations that are
-    not design-17-excluded, not curated out, and not gated. Pinned at 208."""
+    not design-17-excluded, not curated out, and not gated. Pinned at 206."""
     hidden = {(m, p) for m, p in operations(spec) if matches(ALL_RULES, m, p)}
     expected = set(operations(spec)) - hidden
     assert {(t._route.method, t._route.path) for t in tools} == expected
-    assert len(tools) == len(expected) == 208, \
+    assert len(tools) == len(expected) == 206, \
         sorted({(t._route.method, t._route.path) for t in tools})
     assert {("GET", "/api/backups"), ("POST", "/api/backups/run"),
             ("GET", "/api/backups/jobs/{name}")} <= {
@@ -740,8 +740,8 @@ def test_visual_diff_images_are_not_exposed_as_base64_text(tools, admin_tools):
 
 
 def test_handwritten_tools_are_pinned(spec):
-    """One hand-written tool on both surfaces (design/46 §6): 209 and 267."""
-    for admin, total in ((False, 209), (True, 267)):
+    """One hand-written tool on both surfaces (design/46 §6): 207 and 267."""
+    for admin, total in ((False, 207), (True, 267)):
         surface = all_tools(spec, admin)
         assert {t.name for t in surface if not hasattr(t, "_route")} == HANDWRITTEN
         assert len(surface) == total

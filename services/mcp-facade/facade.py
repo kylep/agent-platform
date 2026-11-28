@@ -21,17 +21,18 @@ The surface is CURATED into three tiers (curation 2026-08-24; see
   agent run), and memory's history and restore, persona commitments and
   dreams (design 44), memory guards (ENG-13), rapid-chats (design 45) and the UI
   Designer's text routes (design 46: list, create, get, outline, edit, history,
-  restore, component library, reference). Always tools. 208 of them, plus one hand-written
+  restore, component library, reference). Always tools. 206 of them, plus one hand-written
   tool, `snapshot_ui_document` (design 46 §6: the `render` route as MCP image
-  content), for 209 in all.
+  content), for 207 in all.
 - **GATE** — authorized-but-sharp: the credential/secret plane, backup
   credential configuration, admin audit
   reads, destructive/bulk ops, the relay channel lifecycle (creating, renaming
   and archiving rooms), a system row into a room one is not in, and
   archiving a wiki page, and the Task schedule grants (which agent may
   schedule which), a room's watcher list and watch-turn log, and the UI Designer's
-  delete, prune, asset GC and Figma imports. Offered
-  ONLY when `AP_MCP_ADMIN_TOOLS` is truthy (`admin_tools_enabled()`). 58 of
+  delete, prune, asset GC and Figma imports, and the village rules PUT and
+  prompt-change undo. Offered
+  ONLY when `AP_MCP_ADMIN_TOOLS` is truthy (`admin_tools_enabled()`). 60 of
   them. The
   role ladder authorizes every call regardless — the flag controls the MENU,
   not the kitchen.
@@ -263,6 +264,8 @@ CURATED_OUT = (
 # purpose: each covers its whole domain and nothing else starts with it (the
 # stale-pattern test keeps that honest).
 GATED_ADMIN = (
+    (("PUT",),    r"^/api/village/config$"),          # rewrites live game rules
+    (("POST",),   r"^/api/village/changes/\{change_id\}/undo$"),  # rewrites a persona prompt section
     (("GET",), r"^/api/runs/\{run_id\}/startup-context$"),
     ("*",         r"^/api/backups/connection$"),
     (("POST",),   r"^/api/backups/connection/verify$"),
