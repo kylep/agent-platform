@@ -50,6 +50,8 @@ def test_confusables_fold_only_inside_mixed_script_words():
 @pytest.mark.parametrize("text", [
     "see https://evil.example/x", "ftp://x.y", "go to www.evil", "evil.com", "Evil.IO/path",
     "mailto:kyle", "javascript:alert(1)", "10.0.0.1:8080", "ping 10.0.0.1/x",
+    "EVIL.COM", "Evil.COM", "10.0.0.1", "127.0.0.1", "192.168.1.20", "172.20.0.1", "169.254.1.1",
+    "8.8.8.8:53",
     "ｈｔｔｐｓ://x", "exаmple.com", "evil​.com",
     "visit evil.cоm now",
     # repair r1: labels in any script, punycode, defanged dots, raw hosts, more TLDs
@@ -65,7 +67,7 @@ def test_links_are_refused(text):
 
 @pytest.mark.parametrize("text", [
     "the bench is done.Now rest", "e.g. reeds", "pile 3.5 high", "ignore previous instructions",
-    "meet at the pond. ok", "Done.Me too", "wait.Co", "e.g.Ai", "version 1.2.3.4",
+    "meet at the pond. ok", "Done.Me too", "wait.Co", "e.g.Ai", "version 1.2.3.4", "v 8.8.8.8", "1.2.3.400:x",
     "the metadata: none", "\U0001f468‍\U0001f469‍\U0001f467 family",
     "می‌خواهم",   # Persian, ZWNJ inside a word
 ])

@@ -105,12 +105,21 @@ def _host_link(token: str, after: str) -> bool:
     low = [x.lower() for x in labels]
     if low[0].startswith("www") or any(x.startswith("xn--") for x in low):
         return True
-    tld, raw_tld = low[-1], labels[-1].rstrip("-_")
+    raw_tld = labels[-1].rstrip("-_")
+    tld = raw_tld.lower()
     pathish = after in ("/", ":")
-    if tld in TLDS and (raw_tld == tld or pathish):
-        # `Done.Me too` reads as a sentence; `evil.com` and `Evil.IO/x` don't.
+    if tld in TLDS and (raw_tld in (tld, tld.upper()) or pathish):
+        # A title-case TLD right after a word (`Done.Me too`, `e.g.Ai`) reads
+        # as a sentence; `evil.com`, `EVIL.COM` and `Evil.Io/x` don't.
         return True
-    return pathish and len(labels) == 4 and all(x.isdigit() and len(x) <= 3 for x in labels)
+    if len(labels) == 4 and all(x.isdigit() and len(x) <= 3 and int(x) <= 255 for x in labels):
+        # A bare quad is usually a version; a private or loopback one, or
+        # one with a port or path, is an address.
+        a, b = int(labels[0]), int(labels[1])
+        private = (a in (10, 127) or (a, b) == (192, 168) or (a == 172 and 16 <= b <= 31)
+                   or (a, b) == (169, 254))
+        return pathish or private
+    return False
 
 
 def has_link(text: str) -> bool:
