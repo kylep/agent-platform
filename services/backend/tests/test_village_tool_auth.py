@@ -213,7 +213,7 @@ def _private_key():
     return _KEYS["k"]
 
 
-async def _credential(sf, agent, run_id, *, tool="village", kind="engine_call", ttl=60,
+async def _credential(sf, agent, run_id, *, tool="village", kind="engine_call", ttl=60, action="look",
                       revoked=False):
     """What the API mints for one call of the village tool (tool_calls.mint)."""
     from datetime import datetime, timezone
@@ -221,7 +221,7 @@ async def _credential(sf, agent, run_id, *, tool="village", kind="engine_call", 
     from agentplatform.appdata.models import AppDataToolCall
     call_id = uuid.uuid4().hex
     token, claims = tc.mint_engine_call(_private_key(), call_id=call_id, run_id=run_id,
-                                        agent=agent, tool=tool, engine="village", action="look",
+                                        agent=agent, tool=tool, engine="village", action=action,
                                         ttl_seconds=ttl)
     claims = {**claims, "kind": kind}
     async with sf() as s:
@@ -341,7 +341,7 @@ async def test_a_call_that_returned_mid_request_journals_nothing(sf, world, monk
     from agentplatform.appdata.models import AppDataToolCall
     port, handler, sid = world
     agent, run_id = await _vrun(sf, sid)
-    cred = await _credential(sf, agent, run_id)
+    cred = await _credential(sf, agent, run_id, action="say")
     real, seen = C.verify_credential, []
 
     async def revoke_after_first(s, token, call_id):
@@ -359,3 +359,23 @@ async def test_a_call_that_returned_mid_request_journals_nothing(sf, world, monk
         await port.call_with_credential(cred[C.CREDENTIAL_HEADER], cred[C.CALL_ID_HEADER], SAY)
     assert exc.value.status == 403 and "returned" in exc.value.reason
     assert handler.submits == []
+
+
+async def test_a_credential_carries_exactly_the_action_it_was_minted_for(sf, world):
+    """One call is one action: a credential minted for `look` can't submit a
+    write, and one minted for `edit_queue` can."""
+    port, handler, sid = world
+    agent, run_id = await _vrun(sf, sid)
+    edit = {"action": "edit_queue", "args": {"request_id": "q1", "base_version": 0,
+                                             "ops": [{"op": "say", "line": "hi"}]}}
+    app = C.build_app(port)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://v") as h:
+        look = await _credential(sf, agent, run_id, action="look")
+        r = await h.post("/cmd", json=edit, headers=look)
+        assert r.status_code == 403 and "another action" in r.json()["reason"]
+        assert handler.submits == []
+        assert (await h.post("/cmd", json=LOOK, headers=look)).status_code == 200
+        r = await h.post("/cmd", json=edit, headers=await _credential(sf, agent, run_id,
+                                                                     action="edit_queue"))
+        assert r.status_code == 200, r.text
+    assert len(handler.submits) == 1

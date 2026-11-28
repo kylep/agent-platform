@@ -151,8 +151,10 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-async def verify_credential(s, token: str, call_id: str) -> tuple[str, str]:
-    """(agent, run_id) for a live engine-call credential, from its row.
+async def verify_credential(s, token: str, call_id: str) -> tuple[str, str, str]:
+    """(agent, run_id, action) for a live engine-call credential, from its
+    row. `action` is the tool action the broker minted it for: one call is
+    one action, and the port refuses a body that names another.
 
     The engine can't check the signature (the key is the API's, in a secret
     this pod can't read), so the row is the proof: the API wrote it after it
@@ -174,13 +176,14 @@ async def verify_credential(s, token: str, call_id: str) -> tuple[str, str]:
             or not row.agent or not row.run_id
             or not hmac.compare_digest(str(row.call_id), call_id)
             or claims.get("call_id") != call_id
-            or claims.get("run_id") != row.run_id or claims.get("agent") != row.agent):
+            or claims.get("run_id") != row.run_id or claims.get("agent") != row.agent
+            or claims.get("action") != row.action):
         raise Refused(403, "the call credential is not recognised")
     if row.revoked_at is not None:
         raise Refused(403, "this tool call has already returned")
     if _aware(row.expires_at) <= datetime.now(timezone.utc):
         raise Refused(403, "the call credential has expired")
-    return row.agent, row.run_id
+    return row.agent, row.run_id, row.action or ""
 
 
 async def resolve_caller(s, agent: str, run_id: str, action: str) -> Caller:
@@ -251,7 +254,11 @@ class CommandPort:
     async def call_with_credential(self, token: str, call_id: str, body: Any) -> dict[str, Any]:
         """The HTTP path: the caller comes from the credential, nothing else."""
         async with self.sf() as s:
-            agent, run_id = await verify_credential(s, token, call_id)
+            agent, run_id, minted = await verify_credential(s, token, call_id)
+        # The broker minted this credential for the tool call's own `action`
+        # argument, which run.py forwards unchanged as the body's `action`.
+        if isinstance(body, dict) and body.get("action") != minted:
+            raise Refused(403, "this call's credential was issued for another action")
 
         async def still_live() -> None:
             # Right before a write is journaled: a call that has returned (or
