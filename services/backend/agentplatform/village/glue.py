@@ -8,7 +8,7 @@ turns a World snapshot into the spectator shape the API serves.
 from typing import Any, Callable
 
 from . import objects as objects_unit
-from . import residents, social, tasks, weather
+from . import residents, selfevo, social, tasks, weather
 from .contract import LIMITS, MAP_H, MAP_W, TICK_HZ, VIEW_RADIUS, Event
 from .mapdata import LANDMARKS, cheb
 from .materials import WORK
@@ -99,6 +99,7 @@ def install_world(world) -> None:
     for unit in (weather, objects_unit, residents):      # U7: per-tick systems and their handlers
         unit.install(world)
     social.install(world)
+    selfevo.install(world)
 
 
 # --- planner.WorldView over the World ------------------------------------------

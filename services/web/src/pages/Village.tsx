@@ -5,9 +5,10 @@ import { Button } from "@ap/ui/button";
 import { Chip, chipStatusVariant } from "@ap/ui/chip";
 import { useTitle } from "../lib/title";
 import MapCanvas, { type VCharacter, type VObject } from "../components/village/MapCanvas";
+import ChangesPanel, { TrialTags, type VChange, type VTrial } from "../components/village/ChangesPanel";
 
-// The Live page, P1 subset (plan §9): map, follow / whole-village toggle, side
-// feed and the admin strip. Data: GET /api/village/state, then the SSE stream.
+// The Live page (plan §9): map, follow / whole-village toggle, side feed, the
+// admin strip, trial tags and Kyle's Changes list with Undo (P2, U8b). Data: GET /api/village/state, then the SSE stream.
 // All text is rendered as React text nodes.
 
 type Session = { id: string; day: string; kind: string; state: string; length_min: number;
@@ -33,6 +34,8 @@ export default function Village() {
   const [map, setMap] = useState<{ w?: number; h?: number } | undefined>();
   const [feed, setFeed] = useState<VEvent[]>([]);
   const [admin, setAdmin] = useState<Admin | null>(null);
+  const [changes, setChanges] = useState<VChange[] | null>(null);
+  const [trials, setTrials] = useState<VTrial[]>([]);
   const [follow, setFollow] = useState<string | null>(null);
   const [whole, setWhole] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +54,16 @@ export default function Village() {
       setError(null);
     } catch (e) { setError(apiErrorMessage(e, "Could not load the village.")); }
     api<Admin>("/api/village/admin").then(setAdmin).catch(() => {});
+    api<{ changes: VChange[] }>("/api/village/changes").then((r) => setChanges(r.changes))
+      .catch(() => setChanges([]));
+    api<{ trials: VTrial[] }>("/api/village/trials").then((r) => setTrials(r.trials)).catch(() => {});
   }, []);
+
+  const undo = async (id: string) => {
+    try { await api(`/api/village/changes/${encodeURIComponent(id)}/undo`, { method: "POST" }); }
+    catch (e) { setError(apiErrorMessage(e, "Could not undo that change.")); }
+    await load();
+  };
 
   useEffect(() => { void load(); }, [load]);
 
@@ -121,6 +133,10 @@ export default function Village() {
           {followed && <p className="mt-2 text-sm text-muted">
             Following {followed.name || followed.id}{followed.now ? `: ${followed.now}` : ""}
           </p>}
+          <div className="mt-2"><TrialTags trials={trials} /></div>
+          <div className="mt-4">
+            <ChangesPanel changes={changes ?? []} loading={changes === null} onUndo={undo} />
+          </div>
         </div>
         <aside className="flex flex-col gap-4">
           <section aria-label="Feed" className="rounded-lg border border-border bg-surface p-3">

@@ -25,8 +25,9 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from agentplatform.db import AgentDef, Run, RunState, VillageNote, VillageRun, utcnow
-from agentplatform.village import actions, glue, prompts, runs, social
+from agentplatform.db import (AgentDef, Run, RunState, VillageNote, VillagePromptChange, VillageRun,
+                              utcnow)
+from agentplatform.village import actions, glue, prompts, runs, selfevo, social
 from agentplatform.village import contract as c
 from agentplatform.village import reflection as R
 from agentplatform.village.commands import Caller, CommandPort, Refused, build_app
@@ -39,6 +40,7 @@ log = logging.getLogger("village.host")
 
 VILLAGE_TOOL = "mcp__platform__village"
 SLOW_LOOP_S = 2.0
+BRIEF_CHECK_S = 10.0            # an undo or a goal change reaches the planner within this
 PLANNER_MARGIN_S = 30 * 60      # planner deadline = session length + 30 min (§5.1)
 RECENT_EVENTS = 2000
 RECENT_WINDOW_S = 600           # "the last 10 min of its own events" (§6)
@@ -78,7 +80,72 @@ class _Ports:
 
     async def look(self) -> dict[str, Any]:
         self.v.need_world()
-        return self.v.view.look(self.caller.persona)
+        out = self.v.view.look(self.caller.persona)
+        async with self.v.sf() as s:
+            out["self_evolution"] = await selfevo.own_view(s, self.caller.persona,
+                                                           self.caller.session_id, self.v.rules)
+        return out
+
+    # --- self-evolution (selfevo.py) ---------------------------------------------
+    async def add_mark(self, sentence: str, shared: bool) -> c.CommandResult:
+        """A village_marks row at the current tick and place, committed with
+        its journal row; the journaled command emits the public moment."""
+        who, a = self.caller, self.v.actor(self.caller.persona)
+        w = self.v.need_world()
+        if a is None:
+            return actions.refused("your character is not in the village")
+        async with self.v.sf() as s:
+            try:
+                await selfevo.check_mark(s, who.persona, who.session_id)
+            except selfevo.SelfEvoRefused as exc:
+                return actions.refused(exc.reason)
+        mark = selfevo.new_mark(who.persona, who.session_id, tick=w.tick, x=a["x"], y=a["y"],
+                                sentence=sentence, shared=shared)
+        mark.id = selfevo.new_id()
+        res = await self._journal("mark", {**self.command.args, "mark_id": mark.id},
+                                  side=lambda s, _row: s.add(mark))
+        return res
+
+    async def propose_change(self, section: str, kind: str, note: str | None,
+                             mark_id: str | None) -> c.CommandResult:
+        who = self.caller
+        async with self.v.sf() as s:
+            try:
+                await selfevo.check_prompt(s, who.persona, who.session_id, self.v.rules, mark_id)
+            except selfevo.SelfEvoRefused as exc:
+                return actions.refused(exc.reason)
+            before = await selfevo.current_section(s, who.persona)
+        row = selfevo.new_change(who.persona, who.session_id, before=before, section=section,
+                                 kind=kind, note=note, mark_id=mark_id)
+        row.id = selfevo.new_id()
+        res = await self._journal("prompt", {**self.command.args, "change_id": row.id},
+                                  side=lambda s, _row: s.add(row))
+        if not self.duplicate:
+            async with self.v.sf() as s:
+                await selfevo.supersede(s, who.persona, row.id)
+                await s.commit()
+            await self.v.sync_brief(who.persona)
+        return res
+
+    async def set_trial(self, change_id: str, op: str) -> c.CommandResult:
+        who = self.caller
+        async with self.v.sf() as s:
+            try:
+                await selfevo.check_trial(s, who.persona, change_id, op)
+            except selfevo.SelfEvoRefused as exc:
+                return actions.refused(exc.reason)
+        res = await self._journal("trial", self.command.args)
+        if not self.duplicate:
+            async with self.v.sf() as s:
+                row = await s.get(VillagePromptChange, change_id)
+                selfevo.set_trial(row, who.session_id, op)
+                await s.commit()
+            name = selfevo.display_name(who.persona)
+            self.v.emit("trial_kept" if op == "keep" else "trial_renewed", who.persona,
+                        f"{name} keeps the new way to play" if op == "keep"
+                        else f"{name} tries the new way to play one more session",
+                        {"change_id": change_id})
+        return res
 
     async def queue_edit(self, base_version: int, ops: list[dict[str, Any]]) -> c.CommandResult:
         who = self.caller
@@ -183,8 +250,11 @@ class _ReflectionHost:
         self.v = village
 
     async def build_prompt(self, persona: str, slot: R.Slot) -> str:
-        return R.build_prompt(persona, self.v.reflection_brief(persona), final=slot.final,
-                              players=self.v.players)
+        brief = self.v.reflection_brief(persona)
+        async with self.v.sf() as s:     # 4. and 5.: its own marks, trials and pending changes
+            marks, changes = await selfevo.reflection_lines(s, persona, self.v.session.id)
+        brief = replace(brief, marked_moments=marks, trials_pending=changes)
+        return R.build_prompt(persona, brief, final=slot.final, players=self.v.players)
 
     async def launch(self, persona: str, slot: R.Slot, prompt: str) -> str:
         a = self.v.actor(persona) or {}
@@ -261,6 +331,8 @@ class Village:
         self.scheduler: R.ReflectionScheduler | None = None
         self.recent: deque[c.Event] = deque(maxlen=RECENT_EVENTS)
         self._status: dict[str, str] = {}
+        self._briefs: dict[str, str] = {}        # persona -> brief version the planner has
+        self._brief_check = 0.0
         engine.open_hooks.append(self.on_open)
         engine.close_hooks.append(self.on_close)
         engine.boot_hooks.append(self.sweep)
@@ -305,7 +377,7 @@ class Village:
     async def _start(self, row, *, fresh: bool) -> None:
         self.rules = await self.engine.store.rules()
         self.players = list(self.rules["players"])
-        self.session, self._status = row, {}
+        self.session, self._status, self._briefs = row, {}, {}
         await social.open_desk(self.desk, self.sf, row.id, self.players)
         self.hub = PlannerHub(self.view, self.rules, session_id=row.id, clock=self.clock)
         self.supervisor = runs.PlannerSupervisor(
@@ -322,6 +394,7 @@ class Village:
         self.supervisor.live = True
         for persona, vrow in (await runs.latest_planner_rows(self.sf, row.id)).items():
             self.hub.set_run(persona, vrow.run_id, active=vrow.state in runs.LIVE_ROW_STATES)
+            self._briefs[persona] = prompts.brief_version(await self.planner_brief(persona))
         elapsed = self.elapsed_s()
         self.scheduler.handled |= {(s.persona, s.name) for s in self.scheduler.plan
                                    if s.offset_s <= elapsed}
@@ -344,6 +417,10 @@ class Village:
         if supervisor is not None:
             await supervisor.close()
         await runs.cancel_runs(self.sf, self.producer, row.id, reason="session closed")
+        # Nothing village-related runs now: one section write per persona (§6.2).
+        for ev in await selfevo.close_session(self.sf, row.id, self.rules, self.players):
+            self.emit(ev.kind, ev.actor, ev.public_text or "", ev.data)
+        await self.engine.writer.flush()
         self.session = None
 
     def on_events(self, events: list[c.Event]) -> None:
@@ -364,6 +441,10 @@ class Village:
                 or self.engine.session_id != self.session.id):
             return
         await self.supervisor.tick()
+        if self.clock() - self._brief_check >= BRIEF_CHECK_S:
+            self._brief_check = self.clock()
+            for p in self.players:
+                await self.sync_brief(p)
         if self.scheduler is not None:
             await self.scheduler.poll(self.elapsed_s())
         await self._push_statuses()
@@ -398,19 +479,39 @@ class Village:
             raise RuntimeError("village command port stopped")
 
     # --- prompts ------------------------------------------------------------------------
-    async def planner_prompt(self, persona: str, attempt: int) -> str:
+    async def planner_brief(self, persona: str) -> str:
+        """The persona text the planner plays, with the section in force (and,
+        under prompt_apply=next_planner_call, the latest pending one)."""
         from agentplatform.api.agent_self import PlaySectionError, hide_play_section, play_section
         async with self.sf() as s:
             row = await s.get(AgentDef, persona)
+            pending = await selfevo.latest_pending(s, persona)
         text = row.prompt if row is not None else ""
         try:
             section, body = play_section(text), hide_play_section(text)
         except PlaySectionError:
             section, body = "", hide_play_section(text)
         a = self.actor(persona) or {}
-        brief = prompts.build_brief(body, a.get("goals") or [], section,
-                                    prompt_apply=self.rules["prompt_apply"])
+        return prompts.build_brief(body, a.get("goals") or [], section,
+                                   pending_section=pending.section_after if pending else None,
+                                   prompt_apply=self.rules["prompt_apply"])
+
+    async def planner_prompt(self, persona: str, attempt: int) -> str:
+        brief = await self.planner_brief(persona)
+        self._briefs[persona] = prompts.brief_version(brief)
         return prompts.planner_prompt(persona, brief, session_id=self.session.id, attempt=attempt)
+
+    async def sync_brief(self, persona: str) -> None:
+        """Tell the planner when its brief changed (a pending section under
+        next_planner_call, an undo, a goal change): it rides the next `wait`."""
+        hub = self.hub
+        if hub is None or self.session is None or persona not in self._briefs:
+            return
+        brief = await self.planner_brief(persona)
+        version = prompts.brief_version(brief)
+        if version != self._briefs.get(persona):
+            self._briefs[persona] = version
+            hub.brief_changed(persona, brief)
 
     def reflection_brief(self, persona: str) -> R.ReflectionBrief:
         w, a = self.engine.world, self.actor(persona) or {}

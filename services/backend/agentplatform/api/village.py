@@ -8,8 +8,10 @@ seconds), Stop pulls `planned_end` in so the clock runs the T-3 walk and the
 T-0 freeze (plan §4).
 
 Every serializer is an allowlist. `village_notes`, `village_knowledge`,
-planner briefs, `wait` deltas and "how I play" sections are never selected,
-and snapshot state is filtered by key allowlist plus a recursive private-name
+planner briefs and `wait` deltas are never selected. "How I play" sections
+appear in exactly one place, Kyle's Changes list (`/api/village/changes`,
+§9: the section diff is what he reviews before an undo); every other route
+and the stream leave them out, and snapshot state is filtered by key allowlist plus a recursive private-name
 deny list, so a field the engine adds later cannot leak by accident.
 
 The live stream follows the durable `village_events` rows (Postgres is the
@@ -30,9 +32,10 @@ from sqlalchemy import select
 
 from agentplatform.api import relay as relay_api
 from agentplatform.api.auth import require_role, still_signed_in, stream_cookie
-from agentplatform.db import (VillageConfig, VillageEvent, VillagePlannerCycle,
-                              VillageRun, VillageSession, VillageSnapshot, utcnow)
-from agentplatform.village import contract, glue
+from agentplatform.db import (AgentDef, VillageConfig, VillageEvent, VillagePlannerCycle,
+                              VillagePromptChange, VillageRun, VillageSession, VillageSnapshot,
+                              utcnow)
+from agentplatform.village import contract, glue, selfevo
 from agentplatform.village.clock import local_day
 
 router = APIRouter(tags=["village"])
@@ -306,6 +309,70 @@ async def stop_session(session_id: str, request: Request, caller: str = Depends(
         row.end_reason = f"stopped by {caller}"[:256]
         await s.commit()
         return session_out(row)
+
+
+# --- self-evolution panels (§9 Changes, trial tags; U8b) -----------------------------
+
+CHANGES_PAGE = 100
+
+
+@router.get("/api/village/changes")
+async def list_changes(request: Request, agent: str | None = None, limit: int = 50,
+                       caller: str = Depends(ADMIN)):
+    """Kyle's undo list, newest first: each change's section diff, state, clip
+    (or "written away from play") and the purpose-line words it touches."""
+    async with request.app.state.session_factory() as s:
+        stmt = select(VillagePromptChange)
+        if agent:
+            stmt = stmt.where(VillagePromptChange.agent == agent)
+        rows = (await s.execute(stmt.order_by(VillagePromptChange.created_at.desc(),
+                                              VillagePromptChange.id.desc())
+                                .limit(max(1, min(limit, CHANGES_PAGE))))).scalars().all()
+        purposes: dict[str, str] = {}
+        out = []
+        for r in rows:
+            if r.agent not in purposes:
+                d = await s.get(AgentDef, r.agent)
+                purposes[r.agent] = (d.description or "") if d is not None else ""
+            out.append(selfevo.change_out(r, purpose=purposes[r.agent],
+                                          clip_=await selfevo.clip(s, r.mark_id)))
+    later: dict[str, int] = {}
+    for item in out:                       # newest first: count undoable changes after each
+        item["later_undoable"] = later.get(item["agent"], 0)
+        if item["state"] in selfevo.UNDOABLE:
+            later[item["agent"]] = later.get(item["agent"], 0) + 1
+    return {"changes": out}
+
+
+@router.post("/api/village/changes/{change_id}/undo")
+async def undo_change(change_id: str, request: Request, caller: str = Depends(ADMIN)):
+    """Write the change's `section_before` back (section only, through
+    apply_play_section). A pending change is just cancelled; later edits of
+    the same persona are dropped and listed."""
+    from agentplatform.api.agent_self import PlaySectionError
+    st = request.app.state
+    async with st.session_factory() as s:
+        cap = int((await _rules(s))["play_section_max_chars"])
+        try:
+            out = await selfevo.undo(s, change_id, by=caller, max_chars=cap)
+        except LookupError:
+            raise HTTPException(404, "no such change")
+        except selfevo.SelfEvoRefused as exc:
+            raise HTTPException(409, exc.reason)
+        except PlaySectionError as exc:
+            raise HTTPException(exc.status, exc.reason)
+        await s.commit()
+    if out["agent_version"] is not None:
+        await st.agent_store.reload()
+    return out
+
+
+@router.get("/api/village/trials")
+async def list_trials(request: Request, caller: str = Depends(ADMIN)):
+    """Trial tags for the Live page ("Olu is trying slower walks"): the
+    persona's own public note only, never the section."""
+    async with request.app.state.session_factory() as s:
+        return {"trials": await selfevo.trials_public(s)}
 
 
 @router.get("/api/village/glossary")

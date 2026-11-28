@@ -70,7 +70,8 @@ VILLAGE_RUN_STATES = ("launching", "running", "done", "skipped", "failed", "canc
 
 KNOWLEDGE_KINDS = ("tried", "saw", "told")
 PROMPT_CHANGE_KINDS = ("permanent", "trial")
-PROMPT_CHANGE_STATES = ("pending", "applied", "reverted", "undone", "lapsed", "kept", "renewed")
+PROMPT_CHANGE_STATES = ("pending", "applied", "reverted", "undone", "lapsed", "kept", "renewed",
+                        "superseded")   # T4: a later pending edit in the same session replaced it
 
 IDLE_BINS = ("working", "blocked", "habit", "resting", "thinking_no_steps", "waiting_for")
 

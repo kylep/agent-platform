@@ -30,10 +30,11 @@ ACTION_HELP: dict[str, str] = {
     "resident": "create, edit or retire one of your residents",
     "note": "keep a private note for your future self",
     "recall_notes": "search your own private notes",
-    "mark": "mark a moment worth remembering",
+    "mark": "mark a moment worth remembering: sentence, shared (up to 3 a session; ids in `look`)",
     "keepsake": "leave a small public mark on an object",
-    "prompt": "rewrite your 'how I play' section (applies when the session closes)",
-    "trial": "keep or renew a trial change",
+    "prompt": ("rewrite your whole 'how I play' section: section, kind permanent or trial, note, "
+               "mark_id (applies when the session closes; Kyle can undo)"),
+    "trial": "a trial in force this session: change_id, op keep (make it permanent) or renew (one more session)",
     "pull": "one public line about a place, object or character: target, toward 'toward' or 'away', line (up to 3)",
     "invite": "invite another character to a place: to, place, line (only they can accept)",
     "answer": "answer an invitation: invite_id, reply accept, decline or later",
@@ -65,6 +66,16 @@ class ActionPorts(Protocol):
 
     async def write_tomorrow(self, steps: list[dict[str, Any]], away_note: str | None) -> c.CommandResult:
         """Replace tomorrow's list (engine checks the ten-minute work budget) and emit tomorrow_written."""
+
+    async def add_mark(self, sentence: str, shared: bool) -> c.CommandResult:
+        """selfevo: a marked moment at the caller's tick and place (≤3 per session)."""
+
+    async def propose_change(self, section: str, kind: str, note: str | None,
+                             mark_id: str | None) -> c.CommandResult:
+        """selfevo: a pending "how I play" change; supersedes an earlier pending one."""
+
+    async def set_trial(self, change_id: str, op: str) -> c.CommandResult:
+        """selfevo: keep or renew a trial that is in force this session."""
 
 
 @dataclass
@@ -214,3 +225,24 @@ async def _recall_notes(ctx: ActionContext, args: dict[str, Any]) -> c.CommandRe
 @handler("tomorrow")
 async def _tomorrow(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResult:
     return await ctx.ports.write_tomorrow(args["steps"], args.get("away_note"))
+
+
+# --- self-evolution (U8b, selfevo.py) -------------------------------------------
+
+@handler("mark")
+async def _mark(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResult:
+    return await ctx.ports.add_mark(args["sentence"], bool(args.get("shared", False)))
+
+
+@handler("prompt")
+async def _prompt(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResult:
+    cap = int(ctx.rules.get("play_section_max_chars") or c.LIMITS["section"])
+    if len(args["section"]) > cap:
+        return refused(f"the section is at most {cap} characters")
+    return await ctx.ports.propose_change(args["section"], args["kind"], args.get("note"),
+                                          args.get("mark_id"))
+
+
+@handler("trial")
+async def _trial(ctx: ActionContext, args: dict[str, Any]) -> c.CommandResult:
+    return await ctx.ports.set_trial(args["change_id"], args["op"])
