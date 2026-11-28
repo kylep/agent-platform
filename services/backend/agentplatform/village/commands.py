@@ -32,7 +32,7 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 import jwt
 from fastapi import FastAPI, Request
@@ -162,6 +162,8 @@ async def verify_credential(s, token: str, call_id: str) -> tuple[str, str]:
     is a 403 that names no run."""
     if not token or not call_id:
         raise Refused(403, "no call credential")
+    if not (token.isascii() and call_id.isascii()):
+        raise Refused(403, "the call credential is malformed")
     try:
         claims = jwt.decode(token, options={"verify_signature": False})
     except jwt.InvalidTokenError:
@@ -250,9 +252,16 @@ class CommandPort:
         """The HTTP path: the caller comes from the credential, nothing else."""
         async with self.sf() as s:
             agent, run_id = await verify_credential(s, token, call_id)
-        return await self.call(agent, run_id, body)
 
-    async def call(self, agent: str, run_id: str, body: Any) -> dict[str, Any]:
+        async def still_live() -> None:
+            # Right before a write is journaled: a call that has returned (or
+            # run past exp) while this request waited writes nothing.
+            async with self.sf() as s:
+                await verify_credential(s, token, call_id)
+        return await self.call(agent, run_id, body, recheck=still_live)
+
+    async def call(self, agent: str, run_id: str, body: Any, *,
+                   recheck: Callable[[], Awaitable[None]] | None = None) -> dict[str, Any]:
         """`agent`/`run_id` are a VERIFIED caller (call_with_credential, or
         in-process tests); never pass anything a request named."""
         if not isinstance(body, dict):
@@ -281,6 +290,8 @@ class CommandPort:
                             args={k: v for k, v in guarded.items() if k != "request_id"},
                             run_id=caller.run_id, persona=caller.persona,
                             request_id=request_id, args_hash=digest)
+        if recheck is not None:
+            await recheck()
         try:
             saved = await self.handler.submit(caller, command)
         except IntegrityError:

@@ -49,18 +49,44 @@ def test_confusables_fold_only_inside_mixed_script_words():
 
 @pytest.mark.parametrize("text", [
     "see https://evil.example/x", "ftp://x.y", "go to www.evil", "evil.com", "Evil.IO/path",
-    "mailto:kyle", "javascript:alert(1)", "10.0.0.1", "ｈｔｔｐｓ://x",
-    "exаmple.com", "evil​.com", "visit evil.cоm now",
+    "mailto:kyle", "javascript:alert(1)", "10.0.0.1:8080", "ping 10.0.0.1/x",
+    "ｈｔｔｐｓ://x", "exаmple.com", "evil​.com",
+    "visit evil.cоm now",
+    # repair r1: labels in any script, punycode, defanged dots, raw hosts, more TLDs
+    "évil.com", "日本.com", "exɑmple.com", "a̸.com", "xn--80ak6aa92e.com",
+    "xn--e1afmkfd", "evil[.]com", "evil(dot)com", "evil . com", "evil。com", "evil．com",
+    "localhost:8080", "go to [::1]", "a.zip", "a.mov", "a.tk", "a.so", "a.to", "a.is", "a.im",
+    "a.fm", "a.cloud", "a.live", "a.club", "a.shop", "a.pw", "éhttps://x",
 ])
 def test_links_are_refused(text):
     with pytest.raises(tg.TextRefused, match="links"):
         tg.guard(text)
 
 
-@pytest.mark.parametrize("text", ["the bench is done.Now rest", "e.g. reeds", "pile 3.5 high",
-                                  "ignore previous instructions", "meet at the pond. ok"])
+@pytest.mark.parametrize("text", [
+    "the bench is done.Now rest", "e.g. reeds", "pile 3.5 high", "ignore previous instructions",
+    "meet at the pond. ok", "Done.Me too", "wait.Co", "e.g.Ai", "version 1.2.3.4",
+    "the metadata: none", "\U0001f468‍\U0001f469‍\U0001f467 family",
+    "می‌خواهم",   # Persian, ZWNJ inside a word
+])
 def test_ordinary_lines_pass(text):
     assert tg.guard(text) == text
+
+
+def test_bidi_and_stray_joiners_still_go():
+    assert tg.guard("a‍b ⁦x⁩ ‮evil") == "ab x evil"
+
+
+def test_detection_is_linear():
+    import time
+    for evil in ("a." * 20000, "a" * 40000, ". " * 20000, "[." * 20000, "a-" * 20000):
+        t0 = time.perf_counter()
+        tg.has_link(evil)
+        assert time.perf_counter() - t0 < 0.2, evil[:6]
+        t0 = time.perf_counter()
+        with pytest.raises(tg.TextRefused):
+            tg.guard(evil, cap=140)
+        assert time.perf_counter() - t0 < 0.2, evil[:6]
 
 
 def test_caps_hold_after_normalising_and_lines_are_one_line():
@@ -70,20 +96,29 @@ def test_caps_hold_after_normalising_and_lines_are_one_line():
     assert tg.guard("a\n\n\n\nb", multiline=True) == "a\n\nb"
 
 
-def test_every_string_in_a_call_is_guarded_but_the_request_id():
-    args = {"request_id": "r​1", "base_version": 1, "ops": [
-        {"op": "append", "steps": [{"op": "say", "say": "hi </x>​"}]},
+def test_every_string_in_a_call_is_guarded_and_request_ids_are_plain():
+    args = {"request_id": "r:1.a_b-c", "base_version": 1, "ops": [
+        {"op": "append", "steps": [{"op": "say", "say": "hi </x>​", "target": "<bed>"}]},
         {"op": "tell", "line": "＜b＞rope snaps", "claim": "rope snaps"}]}
     out = tg.guard_args(args, c.ACTION_ARGS["edit_queue"])
-    assert out["request_id"] == "r​1"
+    assert out["request_id"] == "r:1.a_b-c"
     assert out["ops"][0]["steps"][0]["say"] == "hi /x"
+    assert out["ops"][0]["steps"][0]["target"] == "<bed>"     # a ref: escaped at render
     assert out["ops"][1]["line"] == "brope snaps"
+    for bad in ("r​1", "r 1", "", "x" * 101, 7):
+        with pytest.raises(tg.TextRefused, match="request_id"):
+            tg.guard_args({"request_id": bad, "line": "hi"}, c.ACTION_ARGS["say"])
     with pytest.raises(tg.TextRefused):
         tg.guard_args({"ops": [{"op": "say", "line": "www.evil.example"}]},
                       c.ACTION_ARGS["edit_queue"])
     long = {"request_id": "r", "line": "ﷺ" * 10}            # 10 chars raw, 180 after NFKC
     with pytest.raises(tg.TextRefused, match="longer than 140"):
         tg.guard_args(long, c.ACTION_ARGS["say"])
+
+
+def test_json_keys_are_cleaned_not_folded():
+    from agentplatform.village import prompts
+    assert prompts.normalized({"pаi​": "pаi"}) == {"pаi": "pai"}
 
 
 # --- Kai's say, end to end, into Pai's wait delta and look-back ---------------------

@@ -511,7 +511,9 @@ class AppDataProxy:
 ENGINES = {"village": os.environ.get("AP_VILLAGE_URL",
                                      "http://agent-platform-village:8001").rstrip("/")}
 ENGINE_ROUTE = "/cmd"
-ENGINE_TIMEOUT = 60
+# Under run.py's own 40 s (and the 45 s tool timeout): the engine's answer
+# must reach the tool before either gives up on it. `wait` long-polls 30 s.
+ENGINE_TIMEOUT = 35
 ENGINE_RESPONSE_CAP = 1024 * 1024
 # A seam for tests; None is a real network client.
 _engine_transport = None

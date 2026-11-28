@@ -107,3 +107,11 @@ def test_an_unknown_engine_is_refused(engine, tmp_path):
     yml.write_text(yml.read_text().replace("engine: village", "engine: elsewhere"))
     res = _run({"action": "look"})
     assert not res["ok"] and "unknown engine" in res["error"] and engine == []
+
+
+def test_the_engine_hop_gives_up_before_the_tool_does():
+    import re
+    from pathlib import Path
+    run_py = (Path(__file__).parents[2] / "tools" / "village" / "run.py").read_text()
+    tool_timeout = int(re.search(r"^TIMEOUT_S = (\d+)", run_py, re.M).group(1))
+    assert executor.ENGINE_TIMEOUT < tool_timeout < 45

@@ -57,7 +57,8 @@ def normalized(obj: object) -> object:
     if isinstance(obj, str):
         return _clean(obj)
     if isinstance(obj, dict):
-        return {_clean(k): normalized(v) for k, v in obj.items()}
+        # Keys are cleaned but never folded: a key is a name, not prose.
+        return {_guard_clean(k, fold_confusables=False): normalized(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [normalized(v) for v in obj]
     return obj

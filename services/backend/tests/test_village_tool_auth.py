@@ -321,3 +321,41 @@ async def test_rows_are_read_in_any_state(sf, world):
         assert (await C.village_run(s, run_id)).state == "cancelled"
         assert await C.village_run(s, None) is None
         assert (await s.execute(select(VillageRun))).scalars().first() is not None
+
+
+async def test_a_non_ascii_credential_is_a_403_not_a_500(sf, world):
+    port, _, sid = world
+    agent, run_id = await _vrun(sf, sid)
+    cred = await _credential(sf, agent, run_id)
+    app = C.build_app(port)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://v") as h:
+        for bad in ({C.CALL_ID_HEADER: "é".encode("latin-1")},
+                    {C.CREDENTIAL_HEADER: "é".encode("latin-1")}):
+            r = await h.post("/cmd", json=LOOK, headers={**cred, **bad})
+            assert r.status_code == 403 and "malformed" in r.json()["reason"]
+
+
+async def test_a_call_that_returned_mid_request_journals_nothing(sf, world, monkeypatch):
+    """The credential is checked again right before the write is journaled."""
+    from datetime import datetime, timezone
+    from agentplatform.appdata.models import AppDataToolCall
+    port, handler, sid = world
+    agent, run_id = await _vrun(sf, sid)
+    cred = await _credential(sf, agent, run_id)
+    real, seen = C.verify_credential, []
+
+    async def revoke_after_first(s, token, call_id):
+        out = await real(s, token, call_id)
+        if not seen:
+            seen.append(1)
+            row = (await s.execute(select(AppDataToolCall).where(
+                AppDataToolCall.call_id == call_id))).scalar_one()
+            row.revoked_at = datetime.now(timezone.utc)
+            await s.commit()
+        return out
+
+    monkeypatch.setattr(C, "verify_credential", revoke_after_first)
+    with pytest.raises(C.Refused) as exc:
+        await port.call_with_credential(cred[C.CREDENTIAL_HEADER], cred[C.CALL_ID_HEADER], SAY)
+    assert exc.value.status == 403 and "returned" in exc.value.reason
+    assert handler.submits == []
