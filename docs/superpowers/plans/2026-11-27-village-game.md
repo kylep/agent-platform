@@ -928,6 +928,11 @@ You are the **orchestrator**. You do not write product code yourself. You dispat
 
 ## Deferred
 
+- T1: the engine trusts the `app_data_tool_calls` row and does not verify the credential signature (needs the tool-call JWT public key mounted into ap-village). A DB-read leak could forge a live call for at most 75 s.
+- T2: the first resident use of an object built for a granted wish still claims `object_first_use` (the §3 camera cue); every other resident use is a visit with no wear.
+- T3: a crash can lose about 2 s of derived knowledge rows that were not yet flushed; those rows never reached a planner.
+- Live config: `peer_queue_visibility` is stored as `none` in the live row. Set it to `next3_in_view` at the T6 deploy.
+
 ## Definition of done
 
 1. Every task is `[x]`, or `[!]` with a note Kyle can act on.
