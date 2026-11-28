@@ -36,3 +36,7 @@ coverage.xml
 
 # Renderer's pinned local encoding dependencies (lockfile is tracked).
 services/ui-renderer/motion_encoder/node_modules/
+
+# village live-check evidence (scripts/village_live_check.sh)
+reports/village-live-*
+reports/.village-live/
