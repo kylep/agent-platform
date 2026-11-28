@@ -13,6 +13,7 @@ from .contract import (LIMITS, MATERIALS, STEP_OPS, TICK_HZ, CommandResult, Step
 from .materials import MATERIAL_SET, secs
 
 RETRY_TICKS = secs(5)
+HABIT_COOL_TICKS = secs(10)      # a habit that could not run is not tried again for this long
 QUEUE_CAP = 60
 FINISHED_CAP = 200
 _BIG_REFUSAL = "the last minutes are for finishing up; no new big jobs"
@@ -359,11 +360,25 @@ def _start(w, a: dict, s: dict, habit: bool) -> None:
         _set_state(w, a, s, "active", quiet=was)
         a["retry"].pop(s["id"], None)
     a["say"] = s.get("say") or ""
-    w.emit("step_started", a["id"], [s["id"]], f"{a['name']}: {describe_step(s)}",
-           {"step": s["id"], "op": s["op"], "habit": habit})
+    if not _quiet(a, habit):
+        w.emit("step_started", a["id"], [s["id"]], f"{a['name']}: {describe_step(s)}",
+               {"step": s["id"], "op": s["op"], "habit": habit})
     if s.get("guess"):
         w.emit("guess_made", a["id"], [s["id"]], f"{a['name']} has a hunch: {s['guess']}",
                {"step": s["id"], "guess": s["guess"]})
+
+
+def _quiet(a: dict, habit: bool) -> bool:
+    """A resident's habit steps are its routine: the caption shows them, the log doesn't."""
+    return habit and a["kind"] == "resident"
+
+
+def _cool(w, a: dict) -> None:
+    """The running habit couldn't go on: rest it a while instead of re-picking it every tick."""
+    idx = a.get("habit_idx")
+    if idx is not None:
+        a.setdefault("habit_cool", {})[str(idx)] = w.tick + HABIT_COOL_TICKS
+    a["habit_steps"], a["habit"], a["habit_idx"] = [], None, None
 
 
 def _handle(w, a: dict, s: dict, res, habit: bool) -> None:
@@ -373,14 +388,15 @@ def _handle(w, a: dict, s: dict, res, habit: bool) -> None:
     if res == "done":
         if habit:
             a["habit_steps"].pop(0)
-            w.emit("step_done", a["id"], [s["id"]], f"{a['name']} finished: {describe_step(s)}",
-                   {"step": s["id"], "habit": True})
+            if not _quiet(a, habit):
+                w.emit("step_done", a["id"], [s["id"]], f"{a['name']} finished: {describe_step(s)}",
+                       {"step": s["id"], "habit": True})
         else:
             _finish(w, a, s, "done")
         return
     if res[0] == "blocked":
         if habit:
-            a["habit_steps"], a["habit"] = [], None
+            _cool(w, a)
             hook = w.handlers.get("habit_blocked")      # residents count blocked paths (U7)
             if hook is not None:
                 hook(w, a, s, res[1])
@@ -389,7 +405,7 @@ def _handle(w, a: dict, s: dict, res, habit: bool) -> None:
         _set_state(w, a, s, "blocked", res[1], res[2])
     else:
         if habit:
-            a["habit_steps"], a["habit"] = [], None
+            _cool(w, a)
             return
         _finish(w, a, s, "failed", res[1])
 
@@ -415,13 +431,22 @@ def advance(w, a: dict, strict_habit: bool = True) -> None:
             _start(w, a, s, False)
         else:
             if not a["habit_steps"] and a["habits"]:
-                got = H.choose(w, a)
+                cool = {k: t for k, t in (a.get("habit_cool") or {}).items() if t > w.tick}
+                a["habit_cool"] = cool
+                got = H.choose(w, a, skip={int(k) for k in cool})
                 if got is not None:
                     idx, steps = got
-                    a["habit_steps"], a["habit"] = steps, a["habits"][idx].get("say") or H.describe(
-                        a["habits"][idx]["do"])
-                    w.emit("habit_started", a["id"], [], f"{a['name']}: {a['habit']}",
-                           {"habit": idx, "label": a["habit"]})
+                    label = a["habits"][idx].get("say") or H.describe(a["habits"][idx]["do"])
+                    if hands.precheck(w, a, steps[0], strict_habit)[0]:
+                        a["habit_steps"], a["habit"], a["habit_idx"] = steps, label, idx
+                        # A resident's log says when its habit changes, not every round of it.
+                        if a["kind"] != "resident" or a.get("habit_label") != label:
+                            w.emit("habit_started", a["id"], [], f"{a['name']}: {label}",
+                                   {"habit": idx, "label": label})
+                        a["habit_label"] = label
+                    else:
+                        a["habit_idx"] = idx
+                        _cool(w, a)
             if a["habit_steps"]:
                 hs = a["habit_steps"][0]
                 ok, reason, _, fatal = hands.precheck(w, a, hs, strict_habit)
@@ -429,7 +454,7 @@ def advance(w, a: dict, strict_habit: bool = True) -> None:
                     a["caption"] = a["habit"]
                     _start(w, a, hs, True)
                 else:
-                    a["habit_steps"], a["habit"] = [], None
+                    _cool(w, a)
     if a["act"] is not None:
         habit_step = a["act"]["habit"]
         s = a["habit_steps"][0] if habit_step else _find(a, a["act"]["sid"])

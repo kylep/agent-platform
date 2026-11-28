@@ -175,6 +175,7 @@ class EngineView:
                         "weather": weather.forecast(w), "objects": objects_unit.status(w)},
             # Residents' wishes are open-ended work for any character (plan §8).
             "wishes": residents.wishes(w),
+            "meals": objects_unit.offers(w, a),
         }
 
     def look(self, persona: str) -> dict[str, Any]:

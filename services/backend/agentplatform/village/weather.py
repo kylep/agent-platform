@@ -56,7 +56,7 @@ def forecast(w) -> dict:
     r = w.rain
     out = {"raining": bool(r["raining"])}
     if not r["raining"] and r["start_at"] is not None and r["noticed"]:
-        out["rain_in_s"] = max(0, (r["start_at"] - w.tick) // TICK_HZ)
+        out["rain_coming"] = True        # a flag, not a countdown: it doesn't change every wait
     if w.rules.get("water_cycle") == "on":
         from .materials import POND_CYCLE
         out["pond"] = ("low", "middling", "high")[POND_CYCLE[w.pond["idx"]]]

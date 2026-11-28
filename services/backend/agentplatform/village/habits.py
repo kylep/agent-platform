@@ -207,10 +207,11 @@ def describe(do: dict) -> str:
     }[k]
 
 
-def choose(w, a: dict):
-    """(habit index, steps) for the first habit that applies now, else None."""
+def choose(w, a: dict, skip=frozenset()):
+    """(habit index, steps) for the first habit that applies now, else None.
+    Habits in `skip` (cooling down after a failed try) are passed over."""
     for i, h in enumerate(a["habits"]):
-        if when_holds(w, a, h["when"]):
+        if i not in skip and when_holds(w, a, h["when"]):
             raw = plan(w, a, h["do"])
             if raw:
                 return i, _steps(a, raw)

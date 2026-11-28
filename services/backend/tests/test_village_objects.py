@@ -92,16 +92,46 @@ def test_a_ripe_garden_brings_everyone_near_to_a_shared_meal():
     w = village(players=["pai", "kai"])
     bed = built(w, "A seed bed", "grow")
     obj = w.objects[bed]
-    kai = w.actors["kai"]
+    kai, pai = w.actors["kai"], w.actors["pai"]
     kai["x"], kai["y"] = obj["x"] + 20, obj["y"]                        # too far away
+    edit(w, [{"op": "walk", "target": "tile:31,21"}])
+    run(w, 1)
+    version, active = pai["queue_version"], pai["act"]
     obj["crop"] = {"ripe_at": w.tick + 2, "announced": False}
     ev = run(w, 3)
     meal = next(e for e in ev if e.kind == "shared_meal")
-    assert meal.data["diners"] == ["pai"] and "Pai" in meal.public_text
-    assert w.actors["pai"]["queue"][0]["op"] == "visit"
+    assert meal.data["invited"] == ["pai"] and meal.data["coming"] == []
+    # a character is offered the meal, never ordered: its list and active step are untouched
+    assert pai["queue_version"] == version and pai["act"] == active
+    look = glue.EngineView(lambda: w).look("pai")
+    assert look["meals"] == [{"object": bed, "caption": "A seed bed",
+                              "step": {"op": "visit", "target": bed}}]
+    assert glue.EngineView(lambda: w).look("kai")["meals"] == []
     assert all(s["op"] != "visit" for s in kai["queue"])
-    ev += run(w, secs(20))
-    assert "visit_started" in kinds(ev)
+
+
+def test_idle_residents_join_the_meal_busy_or_cut_off_ones_do_not():
+    w = village(players=["pai", "olu"])
+    w.ext["residents"]["seeded"] = []
+    run(w, 1)                                            # seeds Tessa, Ben (pai) and Neri, Sol (olu)
+    bed = built(w, "A seed bed", "grow")
+    obj = w.objects[bed]
+    tessa, ben, neri, sol = (w.actors[k] for k in ("tessa", "ben", "neri", "sol"))
+    for r in (tessa, ben, neri, sol):
+        r["habits"], r["habit_steps"], r["habit"], r["act"] = [], [], None, None
+        r["x"], r["y"] = obj["x"] + 1, obj["y"]
+    sol["x"], sol["y"] = 30, 3                           # the far bank: no way across
+    w.actors["olu"]["x"], w.actors["olu"]["y"] = 30, 3
+    ben["queue"] = [{"op": "rest", "id": f"b{i}", "target": None, "say": None, "deps": [], "needs": None,
+                     "big": False, "guess": None, "decor": [], "state": "queued", "blocked_reason": None,
+                     "blocked_since": None} for i in range(3)]
+    neri["queue"] = [dict(ben["queue"][0], id=f"n{i}") for i in range(60)]       # full list
+    obj["crop"] = {"ripe_at": w.tick + 1, "announced": False}
+    ev = run(w, 2)
+    meal = next(e for e in ev if e.kind == "shared_meal")
+    assert meal.data["coming"] == ["tessa"]
+    assert tessa["queue"][-1]["op"] == "visit" and len(neri["queue"]) <= 60
+    assert sol["wish"] is None and sol["res"]["blocked"] == 0
 
 
 def test_no_meal_once_everyone_is_heading_to_the_square():

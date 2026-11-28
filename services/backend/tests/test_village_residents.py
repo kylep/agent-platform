@@ -157,21 +157,63 @@ def test_sol_wishes_for_a_footbridge_on_his_own_and_rests_instead_of_spinning():
 def test_a_granted_wish_clears_with_a_caption_and_the_resident_uses_it():
     w = village()
     tessa = w.actors["tessa"]
+    tessa["x"], tessa["y"], tessa["habits"] = 10, 30, []      # she stays where she gets wet
+    rain(w)
+    rain(w)
+    assert tessa["wish"] and (tessa["wish"]["x"], tessa["wish"]["y"]) == (10, 30)
+    bench = start(w, "A bench", "sit", place="tile:11,30")
+    finish(w, bench)
+    def granted_to_tessa(ev):
+        return [e for e in ev if e.kind == "wish_granted" and e.actor == "tessa"]
+    assert not granted_to_tessa(run(w, 21))             # a bench doesn't keep the rain off
+    far = start(w, "A far shelter", "shelter")           # by the square: nowhere near where she got wet
+    finish(w, far)
+    assert not granted_to_tessa(run(w, 21))
+    oid = start(w, "A reed shelter", "shelter", place="tile:11,30")
+    finish(w, oid)
+    ev = run(w, 21)
+    granted = next(e for e in ev if e.kind == "wish_granted" and e.actor == "tessa")
+    assert granted.public_text == "Tessa stays dry under A reed shelter now"
+    assert tessa["wish"] is None and tessa["res"]["soaked"] == 0
+    run(w, secs(40))
+    assert w.objects[oid]["used"]                        # first resident use (camera event)
+
+
+def test_counting_pauses_while_a_wish_is_open_and_no_wish_when_the_answer_is_already_near():
+    w = village()
+    tessa = w.actors["tessa"]
     tessa["x"], tessa["y"] = 10, 30
     rain(w)
     rain(w)
-    assert tessa["wish"]
-    bench = start(w, "A bench", "sit")
+    rain(w)
+    assert tessa["wish"] and tessa["res"]["soaked"] == 0       # nothing piles up behind a wish
+    w2 = village()
+    t2 = w2.actors["tessa"]
+    t2["x"], t2["y"], t2["habits"] = 10, 30, []
+    finish(w2, start(w2, "A reed shelter", "shelter", place="tile:16,30"))
+    rain(w2)
+    rain(w2)
+    assert t2["wish"] is None and t2["res"]["soaked"] == 0     # the answer is already there
+
+
+def test_a_blocked_habit_backs_off_instead_of_retrying_every_tick():
+    w = village(players=("kai",))
+    for _ in range(12):
+        w.wear_tool("hammer")                            # broken: repairs can't start
+    bench = start(w, "A bench", "sit", persona="kai")
     finish(w, bench)
-    assert "wish_granted" not in kinds(w.step())         # a bench doesn't keep the rain off
-    oid = start(w, "A reed shelter", "shelter")
-    finish(w, oid)
-    ev = w.step()
-    granted = next(e for e in ev if e.kind == "wish_granted" and e.actor == "tessa")
-    assert granted.public_text == "Tessa stays dry under A reed shelter now"
-    assert tessa["wish"] is None and tessa["queue"][0]["op"] == "use"
-    run(w, secs(40))
-    assert w.objects[oid]["used"]                        # first resident use (camera event)
+    w.objects[bench]["wear"] = 10                        # broken object for Mara to want
+    ev = run(w, 400)
+    mara = [e for e in ev if e.actor == "mara"]
+    assert len(mara) <= 6, [e.kind for e in mara]
+
+
+def test_an_idle_hour_with_six_residents_stays_inside_the_event_budget():
+    w = village(players=("pai", "kai", "olu"), length_min=60)
+    ids = {r["id"] for r in residents.residents(w)}
+    ev = run(w, secs(60 * 60))
+    mine = [e for e in ev if e.actor in ids]
+    assert len(mine) <= 2000, len(mine)
 
 
 def test_a_wish_expires_after_three_sessions():

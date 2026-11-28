@@ -65,7 +65,8 @@ def test_forecast_tells_only_what_was_announced():
     w.step()
     assert weather.forecast(w) == {"raining": False, "pond": "middling"}
     run(w, w.rain["notice_at"] - w.tick)
-    assert weather.forecast(w)["rain_in_s"] == 60
+    assert weather.forecast(w)["rain_coming"] is True
+    assert weather.forecast(w) == (w.step(), weather.forecast(w))[1]     # no countdown to resend
     assert "pond" not in weather.forecast(village(water_cycle="off"))
 
 

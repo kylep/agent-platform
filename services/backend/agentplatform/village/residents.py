@@ -25,8 +25,9 @@ import re
 from . import habits as H
 from . import tasks
 from .contract import LIMITS
-from .mapdata import LANDMARKS, cheb
-from .materials import secs
+from . import materials as M
+from .mapdata import LANDMARKS, cheb, find_path, passable
+from .materials import WEAR_BROKEN, secs
 
 SOAK_WISH_AT = 2                 # showers that soaked the resident
 BLOCK_WISH_AT = 3                # separate blocked-path occasions
@@ -92,10 +93,10 @@ STARTERS: dict[str, list[tuple[str, str]]] = {
 
 # wish kind -> what raises it and what answers it.
 WISHES: dict[str, dict] = {
-    "soaked": {"at": SOAK_WISH_AT, "answer": {"function": "shelter"},
+    "soaked": {"at": SOAK_WISH_AT, "answer": {"function": "shelter"}, "radius": 12,
                "text": "{name} keeps getting soaked when it rains; a shelter would help",
                "granted": "{name} stays dry under {obj} now"},
-    "blocked_path": {"at": BLOCK_WISH_AT, "answer": {"kind": "footbridge"},
+    "blocked_path": {"at": BLOCK_WISH_AT, "answer": {"kind": "footbridge"}, "radius": None,
                      "text": "{name} keeps getting stuck at the stream; a footbridge would help",
                      "granted": "{name} can cross on {obj} now"},
 }
@@ -158,7 +159,11 @@ def _name_problem(w, name: str, rid: str | None = None) -> str | None:
         return "a resident's name is letters, spaces, ' and - only"
     slug = _slug(name)
     from .world import PLAYER_NAMES
-    if slug in PLAYER_NAMES or slug in LANDMARKS or slug in w.sources or slug in w.objects:
+    reserved = (set(PLAYER_NAMES) | set(LANDMARKS) | set(w.sources) | set(w.objects) | set(w.projects)
+                | set(M.TOOLS) | M.MATERIAL_SET | set(M.SOURCE_KINDS) | set(M.KIND_BY_FUNCTION.values())
+                | {kind for _, kind in M.KIND_KEYWORDS} | {"piece", "object", "project", "tile"})
+    captions = {_slug(o.get("caption") or "") for o in w.objects.values()}
+    if slug in reserved or slug in captions:
         return f"'{name}' is already a name in the village"
     for a in w.actors.values():
         if a["id"] != rid and (a["id"] == slug or a["name"].lower() == name.lower()):
@@ -246,55 +251,103 @@ def resident_action(w, a: dict, args: dict):
     return True, None, {"resident": r["id"]}
 
 
+# --- offering steps -------------------------------------------------------------------
+
+def offer(w, r: dict, step: dict) -> bool:
+    """Append one step to a resident's list, never touching what it is doing:
+    only when the list has room, nobody is gathering, and the place is reachable."""
+    if w.closing["square"] or len(r["queue"]) >= tasks.QUEUE_CAP:
+        return False
+    if step.get("target"):
+        loc = w.locate(step["target"], r)
+        if loc is None:
+            return False
+        stop = loc["stop"] if passable(loc["x"], loc["y"]) else 2
+        if cheb(r["x"], r["y"], loc["x"], loc["y"]) > stop and find_path(
+                (r["x"], r["y"]), (loc["x"], loc["y"]), stop, w.bridge, w.paths, r["cart"] is not None) is None:
+            return False
+    new, _ = tasks.normalize(w, r, step)
+    if new is None:
+        return False
+    r["queue"].append(new)
+    r["queue_version"] += 1
+    return True
+
+
 # --- wishes -------------------------------------------------------------------------
 
+def _answering(w, wish_or_spec: dict, x: int, y: int) -> dict | None:
+    """A ready object that answers this wish within its range of (x, y)."""
+    spec = WISHES[wish_or_spec["event"]] if "event" in wish_or_spec else wish_or_spec
+    rng = spec.get("radius")
+    for oid in sorted(w.objects):
+        o = w.objects[oid]
+        if answers(spec, o) and w.usable(o) and (rng is None or cheb(x, y, o["x"], o["y"]) <= rng):
+            return o
+    return None
+
+
 def _count(w, r: dict, event: str) -> None:
+    if r.get("wish"):
+        return                                   # one wish at a time; nothing piles up behind it
     res = r["res"]
     key = "soaked" if event == "soaked" else "blocked"
     res[key] += 1
     spec = WISHES[event]
-    if r.get("wish") or res[key] < spec["at"]:
+    if res[key] < spec["at"]:
         return
+    count, res[key] = res[key], 0
+    if _answering(w, {**spec, "event": event}, r["x"], r["y"]) is not None:
+        return                                   # the answer is already built nearby
     m = _meta(w)
-    r["wish"] = {"id": w.nid("w"), "event": event, "count": res[key], "answer": dict(spec["answer"]),
-                 "text": spec["text"].format(name=r["name"]), "session": m["sessions"], "tick": w.tick}
-    res[key] = 0
+    r["wish"] = {"id": w.nid("w"), "event": event, "count": count, "answer": dict(spec["answer"]),
+                 "text": spec["text"].format(name=r["name"]), "session": m["sessions"], "tick": w.tick,
+                 "x": r["x"], "y": r["y"]}
     w.emit("wish_created", r["id"], [r["id"]], r["wish"]["text"],
-           {"wish": r["wish"]["id"], "event": event, "count": r["wish"]["count"], "owner": r["owner"],
+           {"wish": r["wish"]["id"], "event": event, "count": count, "owner": r["owner"],
             "answer": dict(spec["answer"])})
 
 
 def answers(wish: dict, obj: dict) -> bool:
     ans = wish["answer"]
-    return obj.get("ready") and all(obj.get(k) == v for k, v in ans.items())
+    return bool(obj.get("ready")) and all(obj.get(k) == v for k, v in ans.items())
 
 
 def _grant(w, r: dict, obj: dict) -> None:
     wish, r["wish"] = r["wish"], None
+    r["res"]["soaked"] = r["res"]["blocked"] = 0
     label = obj.get("caption") or obj["kind"]
     text = WISHES[wish["event"]]["granted"].format(name=r["name"], obj=label)
     w.emit("wish_granted", r["id"], [obj["id"], r["id"]], text,
            {"wish": wish["id"], "object": obj["id"], "event": wish["event"]})
-    tasks.prepend(w, r, [{"op": "use", "target": obj["id"], "say": f"trying out {label}"[:LIMITS["step_say"]]}])
+    offer(w, r, {"op": "use", "target": obj["id"], "say": f"trying out {label}"[:LIMITS["step_say"]]})
+
+
+def _grants(w) -> None:
+    if w.closing["square"]:
+        return
+    for r in residents(w):
+        wish = r.get("wish")
+        if wish:
+            obj = _answering(w, wish, wish["x"], wish["y"])
+            if obj is not None:
+                _grant(w, r, obj)
 
 
 def habit_blocked(w, a: dict, step: dict, reason: str | None) -> None:
-    """tasks hook: a resident's habit step could not go on."""
+    """tasks hook: a resident's habit step could not go on (tasks cools the habit)."""
     if a["kind"] != "resident" or not reason:
         return
     _on_block(w, a, reason)
 
 
 def _on_block(w, r: dict, reason: str) -> None:
-    if not any(reason.startswith(p) for p in PATH_REASONS):
+    if w.closing["square"] or not any(reason.startswith(p) for p in PATH_REASONS):
         return
     res = r["res"]
     if res["last_block"] is None or w.tick - res["last_block"] >= BLOCK_COUNT_GAP:
         res["last_block"] = w.tick           # one occasion per minute, however often it repeats
         _count(w, r, "blocked_path")
-    # Don't spin on a habit that can't work: rest a while, then try again.
-    say = f"can't get through: {reason}"[:LIMITS["step_say"]]
-    tasks.prepend(w, r, [{"op": "rest", "say": say}, {"op": "rest", "say": say}])
 
 
 def _new_session(w) -> None:
@@ -308,6 +361,7 @@ def _new_session(w) -> None:
         wish = r.get("wish")
         if wish and m["sessions"] - wish["session"] >= WISH_SESSIONS:
             r["wish"] = None
+            r["res"]["soaked"] = r["res"]["blocked"] = 0
             w.emit("wish_expired", r["id"], [r["id"]], f"{r['name']} stopped hoping for it",
                    {"wish": wish["id"], "event": wish["event"]})
 
@@ -319,10 +373,11 @@ def _break(w) -> None:
     if m["break_at"] is None or w.tick < m["break_at"] or w.closing["square"]:
         return
     m["break_at"] = None
+    say = "taking a break in the square"
     for r in residents(w):
-        tasks.prepend(w, r, [{"op": "walk", "target": "square", "say": "taking a break in the square"},
-                             {"op": "rest", "say": "taking a break in the square"},
-                             {"op": "rest", "say": "taking a break in the square"}])
+        if offer(w, r, {"op": "walk", "target": "square", "say": say}):
+            offer(w, r, {"op": "rest", "say": say})
+            offer(w, r, {"op": "rest", "say": say})
 
 
 def _chatter(w) -> None:
@@ -354,9 +409,10 @@ def _can_speak(w, r: dict) -> bool:
 
 
 def _enjoy(w, r: dict) -> None:
-    """Free time: a resident resting near a seat or shelter goes and enjoys it."""
+    """Free time: a resident resting near a seat or shelter goes and sits there a
+    while. A visit, not a use: it neither wears the object nor counts as its first use."""
     act = r.get("act")
-    if not act or act["op"] != "rest" or not act["habit"]:
+    if not act or act["op"] != "rest" or not act["habit"] or r["queue"]:
         return
     res = r["res"]
     if res["enjoyed"] is not None and w.tick - res["enjoyed"] < ENJOY_GAP:
@@ -364,7 +420,7 @@ def _enjoy(w, r: dict) -> None:
     best = None
     for oid in sorted(w.objects):
         o = w.objects[oid]
-        if o["function"] in ("sit", "shelter", "look") and w.usable(o) and o["wear"] < 10:
+        if o["function"] in ("sit", "shelter", "look") and w.usable(o) and o["wear"] < WEAR_BROKEN:
             d = cheb(r["x"], r["y"], o["x"], o["y"])
             if d <= ENJOY_RADIUS and (best is None or d < best[0]):
                 best = (d, o)
@@ -372,11 +428,14 @@ def _enjoy(w, r: dict) -> None:
         return
     res["enjoyed"] = w.tick
     o = best[1]
-    tasks.prepend(w, r, [{"op": "use", "target": o["id"],
-                          "say": f"enjoying {o.get('caption') or o['kind']}"[:LIMITS["step_say"]]}])
+    offer(w, r, {"op": "visit", "target": o["id"],
+                 "say": f"enjoying {o.get('caption') or o['kind']}"[:LIMITS["step_say"]]})
 
 
 # --- the per-tick system ----------------------------------------------------------------
+
+GRANT_EVERY = 20
+
 
 def system(w) -> None:
     if w.mode != "live":
@@ -392,13 +451,8 @@ def system(w) -> None:
                     _count(w, r, "soaked")
         elif ev.kind == "step_blocked" and ev.actor in rs:
             _on_block(w, rs[ev.actor], ev.data.get("reason") or "")
-        elif ev.kind in ("object_first_ready", "object_moved"):
-            obj = w.objects.get((ev.data or {}).get("object"))
-            if obj is None:
-                continue
-            for r in rs.values():
-                if r.get("wish") and answers(r["wish"], obj):
-                    _grant(w, r, obj)
+    if w.tick % GRANT_EVERY == 0:
+        _grants(w)
     _break(w)
     for r in rs.values():
         _enjoy(w, r)
