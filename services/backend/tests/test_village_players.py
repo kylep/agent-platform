@@ -4,6 +4,7 @@ Joining a world that already exists, sleeping a dropped player, the numeric
 test-session quota override, and the run budget: three planners plus
 look-backs never hold more than the village's share of AP_GLOBAL_CONCURRENCY."""
 from datetime import timedelta
+from unittest.mock import ANY
 
 import pytest
 from sqlalchemy import select, update
@@ -177,12 +178,23 @@ async def test_test_session_api_validates_the_override(admin_client):
     assert q["override"] is False and q["quota_override"] == {"seven_day": 0.72}
 
 
-async def test_config_refuses_a_bad_players_list(admin_client):
-    for value in ([], ["pai", "pai"], ["Pai"], "pai", ["pai", 3]):
+async def test_config_refuses_a_players_list_the_village_cannot_run(admin_client, seed_agent):
+    admin_client._transport.app.state.settings.global_concurrency = 8
+    for p in THREE + ["ivy"]:
+        await seed_agent(p, platform_tools=[VILLAGE])
+    await seed_agent("bare", platform_tools=[])
+    await seed_agent("sysop", platform_tools=[VILLAGE], system=True)
+    for value, why in (([], "names"), (["pai", "pai"], "names"), (["Pai"], "names"), ("pai", "names"),
+                       (["pai", 3], "names"), (["pai", "ghost"], "no agent"),
+                       (["pai", "bare"], "grant it first"), (["pai", "sysop"], "system agent"),
+                       (THREE + ["ivy", "kai2"], "at most 4")):
         r = await admin_client.put("/api/village/config", json={"rules": {"players": value}})
-        assert r.status_code == 422, value
+        assert r.status_code == 422 and why in r.text, (value, r.text)
     r = await admin_client.put("/api/village/config", json={"rules": {"players": THREE}})
     assert r.status_code == 200 and r.json()["rules"]["players"] == THREE
+    admin_client._transport.app.state.settings.global_concurrency = 6     # share 3: two players
+    r = await admin_client.put("/api/village/config", json={"rules": {"players": THREE}})
+    assert r.status_code == 422 and "at most 2" in r.text
 
 
 def test_the_default_is_all_three_players():
@@ -212,32 +224,85 @@ def test_village_share_and_cap_at_eight():
     assert R.reflection_cap(GLOBAL, 3) == 2
     assert R.reflection_cap(GLOBAL, 1) == 2
     assert R.reflection_cap(3, 3) == 0                   # a small cluster runs planners only
+    assert R.max_players(GLOBAL) == 4 and R.max_players(6) == 2
 
 
-@pytest.mark.parametrize("length,finish_after_s", [(60, None), (60, 30), (30, None), (30, 30)])
-async def test_look_backs_never_exceed_the_share_and_finals_wait_their_turn(length, finish_after_s):
-    """Three planners held all session; every look-back either runs to its
-    timeout (worst case) or finishes in 30 s (P1 measured)."""
-    fake = FakeHost()
-    sch = R.ReflectionScheduler(fake, c.merged_rules({"players": THREE}), length, THREE,
-                                max_active=R.reflection_cap(GLOBAL, len(THREE)))
+async def _drive(sch, fake, length, finish_after_s, *, start=0, step=5, poll_from=0):
+    """The dispatcher, played by hand: queued runs start at once and end at
+    `finish_after_s` or, worst case, at their own run timeout."""
     started: dict[str, float] = {}
+    timeouts = {f"run-{p}-{name}": to for p, name, to, _ in fake.launched}
     peak = 0
-    for t in range(0, length * 60 + 1, 5):
+    for t in range(start, length * 60 + 1, step):
+        timeouts.update({f"run-{p}-{name}": to for p, name, to, _ in fake.launched})
         for run_id, st in fake.states.items():
             if st == "queued":
                 fake.states[run_id], started[run_id] = "running", t
-            elif st == "running" and finish_after_s and t - started[run_id] >= finish_after_s:
-                fake.states[run_id] = "succeeded"
+            elif st == "running":
+                age = t - started.setdefault(run_id, t)
+                if finish_after_s and age >= finish_after_s:
+                    fake.states[run_id] = "succeeded"
+                elif age >= timeouts[run_id]:
+                    fake.states[run_id] = "timed_out"
         await sch.poll(t)
         peak = max(peak, len(sch.active))
         assert len(THREE) + len(sch.active) <= R.village_share(GLOBAL), t
+    return peak
+
+
+@pytest.mark.parametrize("length,finish_after_s", [(60, None), (60, 30), (30, None), (30, 30)])
+async def test_look_backs_never_exceed_the_share_and_all_three_finals_run(length, finish_after_s):
+    """Three planners held all session, cap 2 look-backs. Worst case every
+    run lasts to its own timeout; the finals still all run, taking turns."""
+    fake = FakeHost()
+    sch = R.ReflectionScheduler(fake, c.merged_rules({"players": THREE}), length, THREE,
+                                max_active=R.reflection_cap(GLOBAL, len(THREE)))
+    peak = await _drive(sch, fake, length, finish_after_s)
     await sch.close()
     assert peak <= 2
-    finals = {p for p, name, *_ in fake.launched if name == "final"}
-    if finish_after_s:
-        assert finals == set(THREE)                      # staggered, none lost
-        assert not [r for r in fake.records if r[3] == "too many look-backs at once" and r[1] == "final"]
+    finals = [(p, to) for p, name, to, _ in fake.launched if name == "final"]
+    assert {p for p, _ in finals} == set(THREE)
+    # the final window (T-13:20 on) split into 2 turns, so the third fits
+    assert sch._final_budget_s == 400 and all(to <= 400 for _, to in finals)
+    assert not [r for r in fake.records if r[1] == "final" and r[2] not in ("done", "running")
+                and r[3] not in ("timed_out", "the session ended")]
+
+
+async def test_a_final_takes_the_place_of_another_personas_regular_look_back():
+    fake = FakeHost()
+    sch = R.ReflectionScheduler(fake, c.merged_rules({"players": THREE}), 60, THREE, max_active=2)
+    olu_final = next(s for s in sch.plan if s.persona == "olu" and s.final)
+    for p, ago in (("pai", 90), ("kai", 60)):           # two long regulars hold both places
+        at = olu_final.offset_s - ago
+        sch.adopt(R.Slot(p, "r4", at, 480), f"run-{p}-r4", at, True)
+        fake.states[f"run-{p}-r4"] = "running"
+    await sch.poll(olu_final.offset_s)
+    assert "olu" in sch.active and sch.active["olu"].slot.final
+    assert [rid for rid, _ in fake.cancelled] == ["run-pai-r4"]
+    assert ("pai", "r4", "cancelled", "the final look-backs came first", ANY) in fake.records
+
+
+async def test_finals_wait_when_the_platform_is_full():
+    fake = FakeHost(free=0)
+    sch = R.ReflectionScheduler(fake, c.merged_rules({"players": ["pai"]}), 30, ["pai"], max_active=2)
+    final = next(s for s in sch.plan if s.final)
+    await sch.poll(final.offset_s)
+    assert not fake.launched and ("pai", "final") not in sch.handled
+    fake.free = 1
+    await sch.poll(final.offset_s + 20)
+    assert [x[1] for x in fake.launched] == ["final"]
+
+
+async def test_regulars_stop_once_the_finals_begin():
+    fake = FakeHost()
+    sch = R.ReflectionScheduler(fake, c.merged_rules({"players": THREE}), 60, THREE, max_active=2)
+    first_final = min(s.offset_s for s in sch.plan if s.final)
+    late = R.Slot("pai", "r9", first_final - 30, 480)
+    sch.plan.append(late)
+    sch.plan.sort(key=lambda s: (s.offset_s, s.persona))
+    sch.handled |= {(s.persona, s.name) for s in sch.plan if s is not late}
+    await sch.poll(first_final)
+    assert ("pai", "r9", "skipped", "the final look-backs come first", ANY) in fake.records
 
 
 # --- end to end: a P1 world gains Kai and Olu ------------------------------------------------
@@ -287,7 +352,8 @@ async def test_three_players_end_to_end_in_a_p1_world(sf, producer, seed_agent, 
 
     # --- day 2: the config names all three; a restarted engine opens the session ------
     async with sf() as s:
-        (await s.get(VillageConfig, 1)).rules = {"players": THREE}
+        (await s.get(VillageConfig, 1)).rules = {"players": THREE, "water_cycle": "off",
+                                                 "peer_queue_visibility": "none"}
         await s.commit()
     launches.clear()
     now.t = T0 + timedelta(days=1)
@@ -309,11 +375,17 @@ async def test_three_players_end_to_end_in_a_p1_world(sf, producer, seed_agent, 
     w = eng.world
     assert {a for a, x in w.actors.items() if x["kind"] == "character"} == set(THREE)
     assert {x["owner"] for x in w.actors.values() if x["kind"] == "resident"} == set(THREE)
+    # The config edits reached the existing world, and the minds use the same dict.
+    assert w.rules["water_cycle"] == "off" and w.rules["peer_queue_visibility"] == "none"
+    assert village.rules == w.rules
 
     for p, run_id in planners.items():                  # each planner sees its own character
         got = (await village.port.call("village-planner", run_id,
                                        {"action": "wait", "args": {"cursor": "0"}}))["data"]
         assert got["look"]["self"]["id"] == p
+        # peers stand next to each other at the square, but no step strip shows
+        people = got["look"]["nearby"]["people"]
+        assert people and not [x for x in people if "next" in x]
     edit = {"action": "edit_queue", "args": {"request_id": "k1", "base_version": 0, "ops": [
         {"op": "append", "steps": [{"op": "walk", "target": "garden", "id": "k1"}]}]}}
     receipt = (await village.port.call("village-planner", planners["kai"], edit))["data"]
@@ -330,10 +402,11 @@ async def test_three_players_end_to_end_in_a_p1_world(sf, producer, seed_agent, 
     assert again.world.tick == live_tick and again.world.state_hash() == live_hash
     resumed = host.attach(again, global_concurrency=GLOBAL, clock=lambda: mono[0])
     async with sf() as s:                                # the config changing mid-session
-        (await s.get(VillageConfig, 1)).rules = {"players": ["pai"]}
+        (await s.get(VillageConfig, 1)).rules = {"players": ["pai"], "water_cycle": "on"}
         await s.commit()
     await resumed.resume()
     assert resumed.players == THREE                      # the journaled list, not the new row
+    assert again.world.rules["water_cycle"] == "off" and resumed.rules == again.world.rules
 
     # --- the run budget through the session (look-backs finish in ~30 s) -------------
     eng, village = again, resumed
@@ -357,3 +430,103 @@ async def test_three_players_end_to_end_in_a_p1_world(sf, producer, seed_agent, 
         rows = list((await s.execute(select(VillageRun).where(VillageRun.role == c.REFLECTION))).scalars())
     assert {r.persona for r in rows if r.slot == "final"} == set(THREE)
     assert peak <= 5
+
+
+# --- repair round 1 -------------------------------------------------------------------------
+
+async def _live_engine(sf, producer, now, quota=_no_quota, make_world=_p1_factory):
+    eng = Engine(sf, producer, lock=NullLock(), now=now, quota=quota, codex_in_use=_no_codex,
+                 make_world=make_world)
+    await eng.acquire_lock_once()
+    await eng.boot()
+    return eng
+
+
+async def _rows(sf):
+    async with sf() as s:
+        return list((await s.execute(select(VillageRun))).scalars())
+
+
+@pytest.mark.parametrize("asked,closes", [
+    ({"override": True}, None),                                       # gates off for the test
+    ({"override": False, "quota_override": {"seven_day": 0.5, "five_hour": 0.5}}, None),
+    # a key left out keeps the live number, which rises past 95% mid-session
+    ({"override": False, "quota_override": {"seven_day": 0.5}}, "quota:5h"),
+])
+async def test_the_mid_session_gate_uses_the_test_override(sf, producer, asked, closes):
+    now, five = Now(T0), [10]
+
+    async def quota(provider):
+        return QuotaView(five[0], 99, now.t) if provider == "claude" else None
+    eng = await _live_engine(sf, producer, now, quota=quota)
+    async with sf() as s:
+        s.add(VillageSession(id="m1", day="2026-11-27", kind="test", state="scheduled", length_min=30,
+                             quota_at_start=asked))
+        await s.commit()
+    await eng.clock.poll()
+    assert eng.live
+    now.t, five[0] = T0 + timedelta(minutes=2), 97                    # the real numbers would close it
+    await eng.clock.poll()
+    async with sf() as s:
+        row = await s.get(VillageSession, "m1")
+    assert row.end_reason == closes
+    assert await eng.journal.system_sent("m1", "quota_close") is (closes is not None)
+
+
+async def test_a_running_look_back_survives_a_restart_and_is_cancelled_at_close(sf, producer, seed_agent):
+    for p in THREE:
+        await seed_agent(p, prompt=PAI_PROMPT, platform_tools=[VILLAGE])
+    now, mono = Now(T0), [0.0]
+    eng = await _live_engine(sf, producer, now)
+    village = host.attach(eng, global_concurrency=GLOBAL, clock=lambda: mono[0])
+    async with sf() as s:
+        s.add(VillageSession(id="a1", day="2026-11-27", kind="test", state="scheduled", length_min=30,
+                             quota_at_start={"override": True}))
+        await s.commit()
+    await eng.clock.poll()
+    now.t = T0 + timedelta(minutes=5, seconds=2)
+    await village.tend()
+    (look,) = [r for r in await _rows(sf) if r.role == c.REFLECTION]
+    await _set_run(sf, look.run_id)
+    await village.tend()
+    await eng.writer.flush()
+
+    again = await _live_engine(sf, producer, now)
+    resumed = host.attach(again, global_concurrency=GLOBAL, clock=lambda: mono[0])
+    await resumed.resume()
+    act = resumed.scheduler.active["pai"]
+    assert act.run_id == look.run_id and act.running and ("pai", "r1") in resumed.scheduler.handled
+    assert not [k for k in resumed.scheduler.handled if k[1] == "final"]   # not due yet: still waiting
+    await resumed.on_close(again.session_row)
+    cancels = [d["run_id"] for t, k, d in producer.published if d.get("type") == "cancel"]
+    assert look.run_id in cancels
+    assert {r.state for r in await _rows(sf)} == {"cancelled"}
+
+
+async def test_a_p1_session_resumed_without_players_keeps_the_seated_characters(sf, producer):
+    eng = await _live_engine(sf, producer, Now(T0))
+    async with sf() as s:
+        s.add(VillageSession(id="p1", day="2026-11-27", kind="test", state="live", length_min=30,
+                             started_at=T0, planned_start=T0, planned_end=T0 + timedelta(minutes=30)))
+        await s.commit()
+    await eng.journal.system("p1", "session_open", {"length_min": 30, "day": "2026-11-27", "kind": "test"})
+    village = host.attach(eng, global_concurrency=GLOBAL)
+    async with sf() as s:
+        row = await s.get(VillageSession, "p1")
+    rules, players = await village._session_rules(row, fresh=False)
+    assert players == ["pai"] and c.DEFAULT_RULES["players"] == THREE
+    assert rules == c.merged_rules(None)
+
+
+async def test_planners_never_outnumber_the_share(sf, producer, seed_agent, launches):  # noqa: F811
+    for p in THREE:
+        await seed_agent(p, prompt=PAI_PROMPT, platform_tools=[VILLAGE])
+    eng = await _live_engine(sf, producer, Now(T0))
+    village = host.attach(eng, global_concurrency=6)       # share 3: room for 2 planners
+    async with sf() as s:
+        s.add(VillageSession(id="c1", day="2026-11-27", kind="test", state="scheduled", length_min=30,
+                             quota_at_start={"override": True}))
+        await s.commit()
+    await eng.clock.poll()
+    assert [spec["requested_by"].rsplit(":", 1)[1] for spec, _ in launches] == ["pai", "kai"]
+    assert village.scheduler.max_active == 1

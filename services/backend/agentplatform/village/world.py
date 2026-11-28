@@ -826,6 +826,8 @@ class World:
             self.mode, self.closing = "live", {"no_big": False, "square": False}
             for a in self.actors.values():
                 a["gathered"] = False
+            if isinstance(args.get("rules"), dict):    # the session's rules (P1 rows carry none)
+                self.rules = merged_rules(args["rules"])
             if "players" in args:      # P1 journal rows carry no list: nobody joins or sleeps
                 self.seat_players(args["players"])
             self.emit("session_opened", None, [], "the session began", {"length_min": mins})

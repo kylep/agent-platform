@@ -385,20 +385,24 @@ class Village:
             await self._start(self.engine.session_row, fresh=False)
 
     async def _start(self, row, *, fresh: bool) -> None:
-        self.rules = await self.engine.store.rules()
-        self.players = await self._session_players(row, fresh)
+        self.rules, self.players = await self._session_rules(row, fresh)
         self.session, self._status, self._briefs = row, {}, {}
         await social.open_desk(self.desk, self.sf, row.id, self.players)
         self.hub = PlannerHub(self.view, self.rules, session_id=row.id, clock=self.clock)
+        # One planner per player, never more than the village's share of
+        # AP_GLOBAL_CONCURRENCY leaves room for (the config API refuses more).
+        planned = self.players[:R.max_players(self.global_concurrency)]
+        if len(planned) < len(self.players):
+            log.warning("village: %d players but room for %d planners; %s run on habits",
+                        len(self.players), len(planned), ", ".join(self.players[len(planned):]))
         self.supervisor = runs.PlannerSupervisor(
-            self.sf, self.producer, session_id=row.id, personas=self.players,
+            self.sf, self.producer, session_id=row.id, personas=planned,
             prompt_for=self.planner_prompt, rules=self.rules, emit=self.emit, hub=self.hub,
             clock=self.clock, timeout_seconds=runs.clamp_timeout(row.length_min * 60 + PLANNER_MARGIN_S))
-        # One planner per player for the whole session; look-backs share what
-        # is left of the village's part of AP_GLOBAL_CONCURRENCY (§6, risk 3).
+        # Look-backs share what the planners leave of the village's part (§6, risk 3).
         self.scheduler = R.ReflectionScheduler(
             _ReflectionHost(self), self.rules, row.length_min, self.players,
-            max_active=R.reflection_cap(self.global_concurrency, len(self.players)))
+            max_active=R.reflection_cap(self.global_concurrency, len(planned)))
         if fresh:
             for p in self.players:
                 await self.engine.journal.submit(row.id, "system", "start_tomorrow", {}, persona=p)
@@ -408,19 +412,45 @@ class Village:
         for persona, vrow in (await runs.latest_planner_rows(self.sf, row.id)).items():
             self.hub.set_run(persona, vrow.run_id, active=vrow.state in runs.LIVE_ROW_STATES)
             self._briefs[persona] = prompts.brief_version(await self.planner_brief(persona))
-        elapsed = self.elapsed_s()
-        self.scheduler.handled |= {(s.persona, s.name) for s in self.scheduler.plan
-                                   if s.offset_s <= elapsed}
+        await self._adopt_reflections(row)
 
-    async def _session_players(self, row, fresh: bool) -> list[str]:
-        """The players the session's journaled `session_open` seated, so the
-        minds match the world even if the config row changed mid-session (P1
-        rows carry no list: fall back to the rules)."""
-        players = self.engine.open_players if fresh else None
-        if players is None:
-            args = await self.engine.journal.system_args(row.id, "session_open")
-            players = (args or {}).get("players")
-        return list(players if isinstance(players, list) else self.rules["players"])
+    async def _adopt_reflections(self, row) -> None:
+        """Resume: look-backs still running count against the cap (and are
+        cancelled at close); a slot with a row is done with; a regular slot
+        whose time passed is given up; a final not yet launched still waits."""
+        start = aware(row.started_at) if row.started_at is not None else None
+        async with self.sf() as s:
+            vrows = list((await s.execute(select(VillageRun).where(
+                VillageRun.session_id == row.id, VillageRun.role == c.REFLECTION))).scalars())
+        launched = {(vr.persona, vr.slot): vr for vr in vrows}
+        elapsed = self.elapsed_s()
+        for slot in self.scheduler.plan:
+            vr = launched.get((slot.persona, slot.name))
+            if vr is not None:
+                self.scheduler.handled.add((slot.persona, slot.name))
+                if vr.state in runs.LIVE_ROW_STATES:
+                    at = (aware(vr.launched_at) - start).total_seconds() if start and vr.launched_at \
+                        else elapsed
+                    self.scheduler.adopt(slot, vr.run_id, at, running=vr.state == "running")
+            elif not slot.final and slot.offset_s <= elapsed:
+                self.scheduler.handled.add((slot.persona, slot.name))
+
+    async def _session_rules(self, row, fresh: bool) -> tuple[dict[str, Any], list[str]]:
+        """The rules and players the session's journaled `session_open`
+        carried, so the minds and the world share one rules dict even if the
+        config row changed since. P1 rows carry neither: the rules come from
+        the config row and the players are the world's seated characters."""
+        if fresh and self.engine.open_rules is not None:
+            return c.merged_rules(self.engine.open_rules), list(self.engine.open_players or [])
+        args = await self.engine.journal.system_args(row.id, "session_open") or {}
+        rules = c.merged_rules(args["rules"]) if isinstance(args.get("rules"), dict) \
+            else await self.engine.store.rules()
+        players = args.get("players")
+        if not isinstance(players, list):
+            w = self.engine.world
+            players = sorted(a for a, x in (w.actors if w else {}).items()
+                             if x["kind"] == "character" and not x.get("asleep"))
+        return rules, list(players)
 
     async def sweep(self) -> None:
         """Boot: cancel runs a crash left alive past their session's close."""

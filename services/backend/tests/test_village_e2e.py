@@ -187,6 +187,7 @@ async def test_main_boots_on_sqlite_and_runs_a_session(tmp_path, monkeypatch, la
     world, open a scheduled test session and tick."""
     from agentplatform.config import get_settings
     monkeypatch.setenv("AP_DB_URL", f"sqlite+aiosqlite:///{tmp_path / 'v.db'}")
+    monkeypatch.setenv("AP_GLOBAL_CONCURRENCY", "8")      # pai's; the default 3 holds no planner
     get_settings.cache_clear()
     fake = FakeProducer()
     monkeypatch.setattr(village_main, "Producer", lambda *a, **k: fake)

@@ -41,6 +41,7 @@ from agentplatform.village.clock import local_day
 router = APIRouter(tags=["village"])
 
 ADMIN = require_role()  # no roles listed: admin only (the console's Gate)
+VILLAGE_TOOL = "mcp__platform__village"
 
 EVENT_PAGE = 200
 STREAM_POLL_S = 1.0
@@ -240,12 +241,28 @@ async def get_config(request: Request, caller: str = Depends(ADMIN)):
                 "choices": {k: list(v) for k, v in contract.RULE_CHOICES.items()}}
 
 
-def _valid_players(value: Any) -> bool:
-    """The world seats only names like these (world.seat_players); refusing the
-    rest here means the config never says something the village ignores."""
+async def _check_players(s, value: Any, global_concurrency: int) -> None:
+    """422 unless `value` is a list the village can actually run: names the
+    world seats (world.seat_players), no more than the run budget leaves a
+    look-back place for (one planner each), and each an existing, non-system
+    agent that already holds the village tool (grant first, then configure)."""
     from agentplatform.village.prompts import PERSONA_RE
-    return (isinstance(value, list) and 1 <= len(value) <= 6 and len(set(value)) == len(value)
-            and all(isinstance(p, str) and PERSONA_RE.match(p) for p in value))
+    from agentplatform.village.reflection import max_players
+    if not (isinstance(value, list) and value and len(set(map(str, value))) == len(value)
+            and all(isinstance(p, str) and PERSONA_RE.match(p) for p in value)):
+        raise HTTPException(422, "players must be distinct lowercase agent names")
+    room = max_players(global_concurrency)
+    if len(value) > room:
+        raise HTTPException(422, f"at most {room} players fit AP_GLOBAL_CONCURRENCY="
+                                 f"{global_concurrency} (one planner each, plus a look-back place)")
+    for name in value:
+        row = await s.get(AgentDef, name)
+        if row is None:
+            raise HTTPException(422, f"no agent called {name!r}")
+        if row.system:
+            raise HTTPException(422, f"{name!r} is a system agent")
+        if VILLAGE_TOOL not in (row.platform_tools or []):
+            raise HTTPException(422, f"{name!r} does not hold {VILLAGE_TOOL}; grant it first")
 
 
 @router.put("/api/village/config")
@@ -258,9 +275,9 @@ async def put_config(body: ConfigBody, request: Request, caller: str = Depends(A
         choices = contract.RULE_CHOICES.get(key)
         if choices is not None and value not in choices:
             raise HTTPException(422, f"{key} must be one of {list(choices)}")
-        if key == "players" and not _valid_players(value):
-            raise HTTPException(422, "players must be 1-6 distinct lowercase agent names")
     async with request.app.state.session_factory() as s:
+        if "players" in body.rules:
+            await _check_players(s, body.rules["players"], request.app.state.settings.global_concurrency)
         row = await s.get(VillageConfig, 1)
         if row is None:
             row = VillageConfig(id=1, rules={})

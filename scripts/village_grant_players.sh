@@ -9,6 +9,7 @@
 #   AP_COOKIE=/path/admin.jar bash scripts/village_grant_players.sh          # an admin cookie jar
 #   EXPORTS_FILE=~/gh/agent-platform/exports.sh bash scripts/village_grant_players.sh   # logs in
 #   KUBECONFIG_PAI=/path/pai.kubeconfig ...  # no AP_URL: port-forwards svc/agent-platform-api
+#                                            # on PF_PORT (18090; refused if already in use)
 #   DRY_RUN=1 ...                            # show the new tool list, write nothing
 #
 # Env: AP_URL (default http://pai:8090 unless KUBECONFIG_PAI is set), AP_COOKIE
@@ -23,22 +24,34 @@ cleanup() { [[ -n "$pf_pid" ]] && kill "$pf_pid" 2>/dev/null; rm -rf "$work"; }
 trap cleanup EXIT
 
 if [[ -z "${AP_URL:-}" && -n "${KUBECONFIG_PAI:-}" ]]; then
-  kubectl --kubeconfig "$KUBECONFIG_PAI" -n agent-platform port-forward svc/agent-platform-api 18090:8000 \
-    > "$work/pf.log" 2>&1 &
+  PF_PORT=${PF_PORT:-18090}
+  # Fail closed: if something already answers on the port, the password would
+  # go to whatever that is, not to the platform.
+  if nc -z 127.0.0.1 "$PF_PORT" 2>/dev/null; then
+    echo "FAIL port $PF_PORT is already in use; set PF_PORT to a free one"; exit 1
+  fi
+  kubectl --kubeconfig "$KUBECONFIG_PAI" -n agent-platform port-forward svc/agent-platform-api \
+    "$PF_PORT:8000" > "$work/pf.log" 2>&1 &
   pf_pid=$!
-  AP_URL=http://127.0.0.1:18090
+  AP_URL=http://127.0.0.1:$PF_PORT
+  up=""
   for _ in $(seq 1 30); do
-    curl -s -o /dev/null "$AP_URL/" && break       # any HTTP answer: the forward is up
+    kill -0 "$pf_pid" 2>/dev/null || break
+    if curl -s -o /dev/null "$AP_URL/"; then up=1; break; fi   # any HTTP answer: the forward is up
     sleep 0.5
   done
+  [[ -n "$up" ]] || { echo "FAIL port-forward did not come up"; exit 1; }
 fi
 AP_URL=${AP_URL:-http://pai:8090}
 
 jar=${AP_COOKIE:-}
 if [[ -z "$jar" ]]; then
   if [[ -z "${AGENT_PLATFORM_ADMIN:-}" && -n "${EXPORTS_FILE:-}" ]]; then
-    # shellcheck disable=SC1090
-    source "$EXPORTS_FILE"
+    # Read the one variable; never execute the file.
+    line=$(grep -E '^(export[[:space:]]+)?AGENT_PLATFORM_ADMIN=' "$EXPORTS_FILE" | tail -n 1 || true)
+    AGENT_PLATFORM_ADMIN=${line#*=}
+    AGENT_PLATFORM_ADMIN=${AGENT_PLATFORM_ADMIN%\"}; AGENT_PLATFORM_ADMIN=${AGENT_PLATFORM_ADMIN#\"}
+    AGENT_PLATFORM_ADMIN=${AGENT_PLATFORM_ADMIN%\'}; AGENT_PLATFORM_ADMIN=${AGENT_PLATFORM_ADMIN#\'}
   fi
   : "${AGENT_PLATFORM_ADMIN:?set AP_COOKIE, or AGENT_PLATFORM_ADMIN / EXPORTS_FILE to log in}"
   jar="$work/admin.jar"
@@ -76,7 +89,7 @@ for agent in $AGENTS; do
   if [[ "$code" == 200 ]] && jq -e --arg t "$TOOL" '.platform_tools | index($t)' "$out" > /dev/null; then
     echo "GRANTED $agent $TOOL"
   else
-    echo "FAIL $agent: PUT $code $(head -c 300 "$out")"; fails=$((fails+1))
+    echo "FAIL $agent: PUT $code"; fails=$((fails+1))
   fi
 done
 exit $((fails > 0))

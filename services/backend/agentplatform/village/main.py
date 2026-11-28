@@ -13,6 +13,7 @@ taking the session row) to start planner runs at open and cancel them at T-0.
 """
 import asyncio
 import importlib
+import json
 import logging
 import os
 import sys
@@ -131,7 +132,8 @@ class Engine:
         self.live = False
         self.has_lock = False
         self.pending_close = False
-        self.open_players: list[str] | None = None     # the list the last session_open journaled
+        self.open_players: list[str] | None = None     # what the last session_open journaled
+        self.open_rules: dict[str, Any] | None = None
         self.last_applied_seq = 0
         self.waiters: dict[int, asyncio.Future] = {}
         self.open_hooks: list[Callable[[Any], Awaitable[None]]] = []
@@ -233,12 +235,15 @@ class Engine:
         await self.store.write_snapshot(snap)
         self.policy.reset(self.world.tick, snap.state_hash)
         self.session_id, self.session_row, self.pending_close, self.live = row.id, row, False, True
-        # The players ride the journaled command, so a join (or a sleep) is
-        # replayed exactly; host.Village launches minds for this same list.
-        self.open_players = list((await self.store.rules())["players"])
+        # The session's one rules dict (and its players) ride the journaled
+        # command: the world adopts it when it applies the command, replay
+        # lands the same world, and host.Village runs its minds on this same
+        # dict. A config edit mid-session waits for the next session.
+        self.open_rules = json.loads(json.dumps(await self.store.rules()))
+        self.open_players = list(self.open_rules["players"])
         await self.journal.system(row.id, "session_open",
                                   {"length_min": row.length_min, "day": row.day, "kind": row.kind,
-                                   "players": self.open_players})
+                                   "players": self.open_players, "rules": self.open_rules})
         for hook in self.open_hooks:
             await hook(row)
 

@@ -18,7 +18,7 @@ failure it marks the row failed and re-raises. Returns the run id.
 """
 import logging
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from .contract import DEFAULT_RULES
@@ -49,6 +49,11 @@ def reflection_cap(global_concurrency: int, planners: int) -> int:
     """Look-backs allowed at once next to `planners` held planner runs. At
     AP_GLOBAL_CONCURRENCY=8 with three players: share 5 - 3 planners = 2."""
     return max(0, min(MAX_OVERLAP, village_share(global_concurrency) - planners))
+
+
+def max_players(global_concurrency: int) -> int:
+    """Players (one held planner each) that still leave a look-back place."""
+    return max(0, village_share(global_concurrency) - 1)
 
 
 @dataclass(frozen=True)
@@ -210,6 +215,24 @@ class ReflectionScheduler:
         self.active: dict[str, _Active] = {}
         self.closed = False
         self._every_s = int(rules.get("reflection_every_min", 10)) * 60
+        finals = [s for s in self.plan if s.final]
+        self._finals_from = min((s.offset_s for s in finals), default=self.length_s)
+        # Every final must fit in the final window even when the cap makes them
+        # take turns: each gets the window divided by the number of turns.
+        turns = -(-len(finals) // max(1, max_active)) if finals else 1
+        self._final_budget_s = max(MIN_FINAL_WINDOW_S, (self.length_s - self._finals_from) // turns)
+
+    def adopt(self, slot: Slot, run_id: str, launched_s: float, running: bool) -> None:
+        """Resume: a look-back still running from before the restart holds its
+        place (and is cancelled at close) like one launched here."""
+        self.handled.add((slot.persona, slot.name))
+        self.active[slot.persona] = _Active(self._bounded(slot, launched_s), run_id, launched_s, running)
+
+    def _bounded(self, slot: Slot, elapsed_s: float) -> Slot:
+        if not slot.final:
+            return slot
+        left = max(0, int(self.length_s - elapsed_s))
+        return replace(slot, timeout_s=min(slot.timeout_s, left, self._final_budget_s))
 
     async def _skip(self, slot: Slot, reason: str, run_id: str | None = None,
                     outcome: str = "skipped") -> None:
@@ -224,31 +247,47 @@ class ReflectionScheduler:
             key = (slot.persona, slot.name)
             if slot.offset_s > elapsed_s or key in self.handled:
                 continue
-            if slot.final and self._final_waits(slot, elapsed_s):
-                continue       # staggered: retried on the next poll while time allows
+            if slot.final:
+                if self.length_s - elapsed_s >= MIN_FINAL_WINDOW_S and not await self._place_for_final(slot):
+                    continue   # takes its turn: retried on the next poll while time allows
             self.handled.add(key)
             await self._start(slot, elapsed_s)
 
-    def _full(self, persona: str) -> bool:
-        """No place for `persona`'s look-back (its own running one would be replaced)."""
-        return len([p for p in self.active if p != persona]) >= self.max_active
+    def _others(self, persona: str) -> list[str]:
+        return [p for p in self.active if p != persona]
 
-    def _final_waits(self, slot: Slot, elapsed_s: float) -> bool:
-        return self._full(slot.persona) and self.length_s - elapsed_s >= MIN_FINAL_WINDOW_S
+    async def _place_for_final(self, slot: Slot) -> bool:
+        """Finals come first: a final takes the place of its own persona's
+        regular look-back, then of another persona's regular one (oldest
+        first). Finals never displace finals; they take turns."""
+        persona = slot.persona
+        while len(self._others(persona)) >= self.max_active:
+            regular = sorted((self.active[p].launched_s, p) for p in self._others(persona)
+                             if not self.active[p].slot.final)
+            if not regular:
+                return False
+            await self._finish(regular[0][1], "cancelled", "the final look-backs came first", cancel=True)
+        if persona not in self.active and await self.host.free_global_slots() < 1:
+            return False       # the platform is full: wait rather than queue behind it
+        return True
 
     async def _start(self, slot: Slot, elapsed_s: float) -> None:
         persona = slot.persona
         if slot.final:
             if self.length_s - elapsed_s < MIN_FINAL_WINDOW_S:
-                return await self._skip(slot, "too many look-backs at once" if self._full(persona)
+                full = len(self._others(persona)) >= self.max_active
+                return await self._skip(slot, "too many look-backs at once" if full
                                         else "too little time left")
             # A regular reflection still running would block the final: the final wins.
             old = self.active.get(persona)
             if old is not None:
                 await self._finish(persona, "cancelled", "the final look-back took over", cancel=True)
+            slot = self._bounded(slot, elapsed_s)
         else:
             if elapsed_s - slot.offset_s > self._every_s:
                 return await self._skip(slot, "the moment passed")
+            if elapsed_s >= self._finals_from:
+                return await self._skip(slot, "the final look-backs come first")
             if persona in self.active:
                 return await self._skip(slot, f"{_name(persona)} was still in the last look-back")
             if len(self.active) >= self.max_active:

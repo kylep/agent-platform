@@ -265,7 +265,11 @@ class SessionClock:
             if not await self.journal.system_sent(row.id, "quota_close"):
                 use_codex = await self.codex_in_use()
                 claude, codex = await self._gate_inputs(use_codex)
-                reason = mid_gate(rules, claude, codex, now, use_codex=use_codex)
+                asked = (row.quota_at_start or {}) if row.kind == "test" else {}
+                numbers = asked.get("quota_override")
+                reason = None if asked.get("override") else mid_gate(
+                    rules, overridden(claude, numbers if isinstance(numbers, dict) else None, now),
+                    codex, now, use_codex=use_codex)
                 if reason:
                     await self.journal.system(row.id, "quota_close", {"reason": reason})
                     end = min(end, now + timedelta(minutes=rules["closing"]["walk_to_square_min"]))
