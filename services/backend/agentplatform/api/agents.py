@@ -27,10 +27,12 @@ ship is rejected at save time instead of failing at pod launch.
 from __future__ import annotations
 
 import logging
+import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -51,7 +53,60 @@ from agentplatform.api.schemas import (AgentCreateIn, AgentDefIn, AgentDefOut,
 from agentplatform.db import AgentDef, AgentVersion, ChatIdentity, Run
 
 log = logging.getLogger("agents-api")
-router = APIRouter()
+
+
+# --- the how-I-play section is game data (GEN-11 §6.1) ------------------------
+
+async def _hides_play(request: Request) -> bool:
+    """Under play_section_scope=village_only a persona's "how I play" section
+    is game data: every non-admin caller (READ_ROLES, an agents_edit key) gets
+    the markers with "(village only)" in between."""
+    ident = await authenticate(request)
+    if ident is not None and ident[1] == "admin":
+        return False
+    from agentplatform.village.commands import village_rules
+    async with request.app.state.session_factory() as s:
+        return (await village_rules(s))["play_section_scope"] == "village_only"
+
+
+def _redact_tree(value):
+    """Every string that carries the section, wherever it sits (a definition's
+    `prompt`, a version's `snapshot.prompt`, a listing)."""
+    from agentplatform.api.agent_self import PLAY_START, redact_play_section
+    if isinstance(value, str):
+        return redact_play_section(value) if PLAY_START in value else value
+    if isinstance(value, dict):
+        return {k: _redact_tree(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_tree(v) for v in value]
+    return value
+
+
+class PlayRedactingRoute(APIRoute):
+    """The ONE place the section is hidden: every route on this router returns
+    through here, so a new definition-returning route can't skip it. Only a
+    JSON body that contains the marker costs a caller lookup."""
+
+    def get_route_handler(self):
+        inner = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            from agentplatform.api.agent_self import PLAY_START
+            response = await inner(request)
+            body = getattr(response, "body", None)
+            if (not isinstance(body, (bytes, bytearray)) or PLAY_START.encode() not in body
+                    or "json" not in (response.media_type or response.headers.get(
+                        "content-type", "")) or not await _hides_play(request)):
+                return response
+            content = json.dumps(_redact_tree(json.loads(body)), ensure_ascii=False).encode()
+            headers = {k: v for k, v in response.headers.items()
+                       if k.lower() not in ("content-length", "content-type")}
+            return Response(content=content, status_code=response.status_code, headers=headers,
+                            media_type="application/json", background=response.background)
+        return handler
+
+
+router = APIRouter(route_class=PlayRedactingRoute)
 
 
 async def _check_discord_identity(session, model: AgentDefModel) -> None:
@@ -655,25 +710,6 @@ async def list_agents(request: Request):
                     "blocked": row.name in blocked,
                     "blocked_reason": blocked.get(row.name),
                     "schedule": ", ".join(info.crons()) if info else ""})
-    return [_redacted(o) for o in out] if await _hides_play(request) else out
-
-
-async def _hides_play(request: Request) -> bool:
-    """GEN-11 §6.1: under play_section_scope=village_only a persona's "how I
-    play" section is game data, so every non-admin reader (READ_ROLES, an
-    agents_edit key) gets the markers with "(village only)" in between."""
-    ident = await authenticate(request)
-    if ident is not None and ident[1] == "admin":
-        return False
-    from agentplatform.village.commands import village_rules
-    async with request.app.state.session_factory() as s:
-        return (await village_rules(s))["play_section_scope"] == "village_only"
-
-
-def _redacted(out: dict) -> dict:
-    from agentplatform.api.agent_self import redact_play_section
-    if isinstance(out.get("prompt"), str):
-        out = {**out, "prompt": redact_play_section(out["prompt"])}
     return out
 
 
@@ -684,8 +720,7 @@ async def get_agent(request: Request, name: str):
         row = await s.get(AgentDef, name)
         if row is None:
             raise HTTPException(404, "unknown agent")
-        out = await _annotated(s, row)
-    return _redacted(out) if await _hides_play(request) else out
+        return await _annotated(s, row)
 
 
 @router.get("/api/agent-models", response_model=AgentModels,
@@ -778,8 +813,7 @@ async def update_agent(request: Request, name: str, body: AgentDefIn,
         scope.guard_target(row)
         scope.authorize_kyle_only(row.platform_tools, body.platform_tools)
         data = body.model_dump()
-        hides = await _hides_play(request)
-        if hides:   # a reader saw "(village only)": writing it back keeps the real section
+        if await _hides_play(request):   # a reader saw "(village only)": writing it back keeps the real section
             from agentplatform.api.agent_self import unredact_play_section
             data["prompt"] = unredact_play_section(data.get("prompt"), row.prompt)
         model = _model(request, data, name, _registries(request))
@@ -794,8 +828,7 @@ async def update_agent(request: Request, name: str, body: AgentDefIn,
             # authority, but an agent still must not make itself undeletable.
             raise HTTPException(403, "only an admin may change the system flag")
         if not (grants or edits):
-            out = await _annotated(s, row)
-            return _redacted(out) if hides else out
+            return await _annotated(s, row)
         # Again on the validated set, just before it is written.
         scope.authorize_kyle_only(row.platform_tools, model.platform_tools)
         if grants or any(f in edits for f in ("enabled", "agent_type")):
@@ -810,7 +843,7 @@ async def update_agent(request: Request, name: str, body: AgentDefIn,
             await s.commit()
         out = await _annotated(s, row)
     await st.agent_store.reload()
-    return _redacted(out) if hides else out
+    return out
 
 
 @router.delete("/api/agents/{name}", response_model=AgentDefOut)
@@ -1051,11 +1084,8 @@ async def get_agent_version(request: Request, name: str, version: int):
             AgentVersion.version == version))).scalar_one_or_none()
     if v is None:
         raise HTTPException(404, "unknown version")
-    snapshot = v.snapshot
-    if isinstance(snapshot, dict) and await _hides_play(request):
-        snapshot = _redacted(snapshot)          # historical sections too (e.g. after an undo)
     return {"version": v.version, "changed_by": v.changed_by,
-            "changed_via": v.changed_via, "snapshot": snapshot,
+            "changed_via": v.changed_via, "snapshot": v.snapshot,
             "created_at": v.created_at.isoformat() if v.created_at else None}
 
 

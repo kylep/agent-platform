@@ -70,3 +70,37 @@ async def test_a_redacted_round_trip_put_keeps_the_section(sf, seed_agent, agent
     assert SECRET not in r.text
     async with sf() as s:
         assert play_section((await s.get(AgentDef, "pai")).prompt) == SECRET
+
+
+DEFINITION_MODELS = ("AgentDefOut", "AgentVersionDetail", "AgentSummary")
+
+
+def test_every_definition_route_goes_through_the_redacting_route():
+    """A new route returning a definition can't skip the hiding: the router's
+    route class does it, and every such route must be one."""
+    from agentplatform.api import agents
+    from agentplatform.api.agents import PlayRedactingRoute
+    found = []
+    for route in agents.router.routes:
+        model = getattr(route, "response_model", None)
+        if model is not None and any(m in repr(model) for m in DEFINITION_MODELS):
+            found.append(route.path)
+            assert isinstance(route, PlayRedactingRoute), route.path
+    assert {"/api/agents", "/api/agents/{name}", "/api/agents/{name}/image",
+            "/api/agents/{name}/versions/{version}",
+            "/api/agents/{name}/rollback/{version}"} <= set(found)
+
+
+async def test_sibling_routes_redact_for_non_admins(sf, seed_agent, agent_store, token_client):
+    from .test_agents_api import AGENTS_EDIT, _run_headers
+    await _pai(sf, seed_agent)
+    editor = await _run_headers(sf, seed_agent, agent_store, "ops", grants=(AGENTS_EDIT,))
+    r = await token_client.put("/api/agents/pai/image", json={"artifact_id": None},
+                               headers=editor)
+    assert r.status_code == 200, r.text
+    assert SECRET not in r.text and "(village only)" in r.text
+    r = await token_client.delete("/api/agents/pai", headers=editor)
+    assert r.status_code in (200, 403), r.text
+    assert SECRET not in r.text
+    if r.status_code == 200:
+        assert "(village only)" in r.text
