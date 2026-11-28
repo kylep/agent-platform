@@ -888,7 +888,7 @@ You are the **orchestrator**. You do not write product code yourself. You dispat
   - **Peer visibility:** add the rule value `peer_queue_visibility=next3_in_view` (Pai's answer: another character's next 3 steps, only while inside the viewer's view circle) to `RULE_CHOICES`, and make it the default.
   - **WorldView.private:** fill in knowledge rows and reminders, which are currently empty.
   - **Tests:** `test_village_social.py`.
-- [ ] **T4 Self-evolution (U8b)** *(after T1)*.
+- [x] **T4 Self-evolution (U8b)** *(after T1)*. (commits `211be29`, `d0c6265`)
   - **Actions:**
     - mark: at most 3 per session.
     - prompt: writes the pending section, which the game reads immediately per `prompt_apply=next_planner_call`.
