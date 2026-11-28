@@ -879,11 +879,11 @@ You are the **orchestrator**. You do not write product code yourself. You dispat
   - **textguard:** caps, URL refusal, and invisible and confusable stripping. Apply it to every peer-authored string and to play-section text, replacing `apply_play_section`'s minimal guard.
   - **Close risk 0 (§16):** bind the command port to a per-call credential that the tool-executor attaches (the `_app_data` per-call proxy pattern, `tools/README.md` l.36-37). The engine verifies it, so code in tool-executor can't forge another run's identity.
   - **Tests:** `test_village_injection.py`, `test_village_privacy.py` (the end-to-end token test, §12 P2), and a forged-header test that must fail.
-- [ ] **T2 Residents, objects, weather (U7)** *(parallel with T1 and T3)*.
+- [x] **T2 Residents, objects, weather (U7)** *(parallel with T1 and T3)*. (commits `6c0207e`, `6b40b77`)
   - **Files:** `village/{residents,objects,weather}.py` plus their tests (§12 P2 list) and `world.register` hooks.
   - **Ownership:** a resident is owned by a character (`add_actor(..., owner=)`).
   - **Wishes:** they give the planner open-ended work, which fixes P1's "goals met, no neighbours" early exits. Include wishes in `wait` replies.
-- [ ] **T3 Social actions and peer visibility (U8a)** *(parallel with T1 and T2)*.
+- [x] **T3 Social actions and peer visibility (U8a)** *(parallel with T1 and T2)*. (commits `00cb7c9`, `fd4d3e3`)
   - **Actions:** add action handlers and planner ops per §7 for invite, answer_invite, tell (creates `told` knowledge for listeners in view), pull, consent/set_aside, and keepsake.
   - **Peer visibility:** add the rule value `peer_queue_visibility=next3_in_view` (Pai's answer: another character's next 3 steps, only while inside the viewer's view circle) to `RULE_CHOICES`, and make it the default.
   - **WorldView.private:** fill in knowledge rows and reminders, which are currently empty.
