@@ -7,14 +7,24 @@ Two halves:
   `install(world)` registers the `invite` / `answer` / `pull` actions, their
   `op:` twins for `edit_queue`, and one per-tick system that runs shared
   visits. Code never sends or repeats an invitation; a visit happens only when
-  the invitee accepts (its own queue gets the `visit` step), and whoever
-  arrives first waits at most `invite_wait_s` (60 s) before moving on.
+  the invitee accepts (its own queue gets the `visit` step), and whoever is
+  waiting at the place waits at most `invite_wait_s` (60 s) before moving on.
+  Finished invitations are pruned; a pair can't be re-invited until a
+  cooldown passes, and a character sets at most one pull per PULL_COOLDOWN_S.
 - Engine side (`PrivateDesk`): PRIVATE text. Knowledge rows (told / tried /
   saw) derived from tick events and reminders from the persona's own notes.
   It lives outside the world, so nothing here can reach a snapshot, event,
   frame or public API; the planner gets it only inside its own `wait` reply
-  (one `village_data_block`). Rows are persisted by `flush` from the host's
-  slow loop.
+  (one `village_data_block`).
+
+Durability of the desk: the host flushes it before every `wait` reply leaves
+(so a reminder the model saw is already marked shown and can't fire again
+after a restart) and every slow-loop pass (so derived rows reach the DB within
+~2 s). On (re)open it reloads from the DB: unshown linked notes, and the
+session's own knowledge keys and counts, so dedupe and caps hold across a
+resume. Knowledge is handed out once from memory: rows derived but not yet
+delivered when the process dies are saved, but not re-delivered to the next
+planner (they stay in `village_knowledge`).
 """
 import logging
 from typing import Any
@@ -25,21 +35,28 @@ from .mapdata import cheb
 log = logging.getLogger("village.social")
 
 INVITE_OPEN = ("open", "later")
-INVITE_FINAL = ("declined", "met", "lapsed", "expired")
+INVITE_LIVE = INVITE_OPEN + ("accepted",)
 INVITE_EXPIRE_S = 600          # an unanswered or never-attended invitation quietly lapses
+INVITE_COOLDOWN_S = 300        # after an invitation ends, the same pair waits this long to retry
 AT_PLACE = 2                   # tiles: "arrived" at a visit place
 PASSES = 2                     # tiles: a reminder's place or object is "passed"
 HISTORY_CAP = 50
 VISITS_CAP = 100
 PULL_DIRECTIONS = ("toward", "away")
+PULL_COOLDOWN_S = 20           # one pull_set per character per 20 s (≤ 3 a minute)
 MAX_REMINDERS = 2
+KNOWLEDGE_PER_REPLY = 5        # items per `wait` reply; the rest wait for the next one
+KNOWLEDGE_PER_PERSONA = 60     # rows a persona can gain in one session
+TOLD_PER_TELLER = 20           # `told` rows one teller can create in one session
 PEER_STEPS = {"none": 0, "next1": 1, "next3_in_view": 3, "full": None}
 
 
 # --- world state -------------------------------------------------------------------
 
 def state(w) -> dict:
-    return w.ext.setdefault("social", {"invites": {}, "pulls": {}, "visits": []})
+    soc = w.ext.setdefault("social", {"invites": {}, "pulls": {}, "visits": []})
+    soc.setdefault("cooldown", {})
+    return soc
 
 
 def _ticks(s: float) -> int:
@@ -53,6 +70,10 @@ def _character(w, who: str | None) -> dict | None:
     return o if o is not None and o["kind"] == "character" else None
 
 
+def _pair(a: str, b: str) -> str:
+    return ">".join(sorted((a, b)))
+
+
 # --- invitations ----------------------------------------------------------------------
 
 def invite(w, a: dict, args: dict):
@@ -64,10 +85,13 @@ def invite(w, a: dict, args: dict):
     loc = w.locate(args.get("place"), a)
     if loc is None or loc["kind"] == "actor":
         return False, f"don't know the place '{args.get('place')}'; name a place, object or tile:x,y", {}
-    inv = state(w)["invites"]
-    if any(i["from"] == a["id"] and i["to"] == to["id"] and i["state"] in INVITE_OPEN + ("accepted",)
-           for i in inv.values()):
-        return False, f"you already invited {to['name']}; wait for the answer", {}
+    soc = state(w)
+    inv = soc["invites"]
+    if any(_pair(i["from"], i["to"]) == _pair(a["id"], to["id"]) for i in inv.values()):
+        return False, f"you and {to['name']} already have an invitation open; wait for it to finish", {}
+    until = soc["cooldown"].get(_pair(a["id"], to["id"]))
+    if until is not None and w.tick < until:
+        return False, f"give {to['name']} a few minutes before inviting again", {}
     iid = w.nid("i")
     line = args["line"][:LIMITS["line"]]
     inv[iid] = {"id": iid, "from": a["id"], "to": to["id"], "place": args["place"],
@@ -85,23 +109,29 @@ def answer(w, a: dict, args: dict):
     if inv["state"] not in INVITE_OPEN:
         return False, f"that invitation is already {inv['state']}", {}
     reply = args["reply"]
-    inv["answered_at"] = w.tick
+    if reply == "later" and inv["state"] == "later":
+        return False, "you already said later; accept or decline when you're ready", {}
     data: dict[str, Any] = {}
     if reply == "accept":
-        inv["state"] = "accepted"
         # The invitee chose it, so its own list gets the visit, after everything
         # already queued (design "Order": commitments, habits, then chosen visits).
+        # It goes to the invitation's resolved spot, so both meet at the same tile.
         from . import tasks
         sid = f"v{inv['id']}"
         res = tasks.edit_queue(w, a, {"base_version": a["queue_version"], "ops": [
-            {"op": "append", "steps": [{"op": "visit", "target": inv["place"], "id": sid,
+            {"op": "append", "steps": [{"op": "visit", "target": f"tile:{inv['x']},{inv['y']}", "id": sid,
                                         "say": f"meeting {w.name(inv['from'])}"[:LIMITS["step_say"]]}]}]})
-        data["visit_step"] = sid if res.state == "applied" else None
+        if res.state != "applied":
+            why = "; ".join(r.get("reason", "") for r in res.data.get("ops", [])) or res.reason
+            return False, f"couldn't add the visit to your list ({why}); the invitation stays open", {}
+        inv["state"] = "accepted"
+        data["visit_step"] = sid
     elif reply == "decline":
         inv["state"] = "declined"
         _release_waits(w, inv["from"], a["id"], f"{a['name']} said no")
     else:
         inv["state"] = "later"
+    inv["answered_at"] = w.tick
     w.emit("invite_answered", a["id"], [inv["from"]],
            f"{a['name']} {'accepted' if reply == 'accept' else 'said ' + reply} "
            f"{w.name(inv['from'])}'s invitation",
@@ -136,25 +166,37 @@ def _visiting_there(a: dict, inv: dict, w) -> bool:
     return loc is not None and cheb(loc["x"], loc["y"], inv["x"], inv["y"]) <= AT_PLACE
 
 
+def _end(w, soc: dict, iid: str, final: str) -> None:
+    """A finished invitation leaves the table (tick stays O(live invitations));
+    the pair gets a cooldown before the next one."""
+    inv = soc["invites"].pop(iid)
+    inv["state"] = final
+    soc["cooldown"][_pair(inv["from"], inv["to"])] = w.tick + _ticks(INVITE_COOLDOWN_S)
+
+
 def tick(w) -> None:
-    """Per-tick system: meet, wait (≤ invite_wait_s), lapse, expire."""
+    """Per-tick system: meet, wait (≤ invite_wait_s while someone is there), lapse, expire."""
     soc = state(w)
     wait = _ticks(LIMITS["invite_wait_s"])
+    for key in [k for k, until in soc["cooldown"].items() if w.tick >= until]:
+        del soc["cooldown"][key]
     for iid in sorted(soc["invites"]):
         inv = soc["invites"][iid]
-        st = inv["state"]
-        if st in INVITE_FINAL:
+        if inv["state"] == "declined":
+            _end(w, soc, iid, "declined")
             continue
-        if st in INVITE_OPEN:
+        if inv["state"] in INVITE_OPEN:
             if w.tick - inv["at"] >= _ticks(INVITE_EXPIRE_S):
-                inv["state"] = "expired"
+                _end(w, soc, iid, "expired")
             continue
         pair = (inv["from"], inv["to"])
-        here = [p for p in pair if _at(w, p, inv)]
-        for p in here:
-            inv["arrived"].setdefault(p, w.tick)
-        if len(here) == 2:
-            inv["state"] = "met"
+        # `arrived` is who is at the place NOW (since when); leaving clears it.
+        for p in pair:
+            if _at(w, p, inv):
+                inv["arrived"].setdefault(p, w.tick)
+            else:
+                inv["arrived"].pop(p, None)
+        if len(inv["arrived"]) == 2:
             soc["visits"].append({"invite": iid, "who": list(pair), "place": inv["place"],
                                   "x": inv["x"], "y": inv["y"], "t": w.tick})
             del soc["visits"][:-VISITS_CAP]
@@ -162,34 +204,32 @@ def tick(w) -> None:
                    f"{w.name(inv['from'])} and {w.name(inv['to'])} meet at the "
                    f"{str(inv['place']).replace('_', ' ')}",
                    {"invite": iid, "together": True, "x": inv["x"], "y": inv["y"]})
+            _end(w, soc, iid, "met")
             continue
         if inv["arrived"]:
-            first = min(inv["arrived"].values())
-            if w.tick - first >= wait:
-                inv["state"] = "lapsed"
-                for p in inv["arrived"]:
-                    _release_waits(w, p, pair[1] if p == pair[0] else pair[0], "moving on")
-                waiter = sorted(inv["arrived"], key=lambda p: inv["arrived"][p])[0]
+            (waiter, since), = inv["arrived"].items()
+            if w.tick - since >= wait:
+                _release_waits(w, waiter, pair[1] if waiter == pair[0] else pair[0], "moving on")
                 w.emit("visit_ended", waiter, list(pair), f"{w.name(waiter)} waited a while and moved on",
                        {"invite": iid, "lapsed": True})
+                _end(w, soc, iid, "lapsed")
                 continue
-            for p in inv["arrived"]:
-                a = w.actors[p]
-                act = a.get("act")
-                # Whoever arrived first lingers until the other comes (or the wait runs out).
-                if _visiting_there(a, inv, w) and act.get("timer") == "linger" and act.get("left", 0) <= 1:
-                    act["left"] = 2
+            a = w.actors[waiter]
+            act = a.get("act")
+            # Whoever is there lingers until the other comes (or the wait runs out).
+            if _visiting_there(a, inv, w) and act.get("timer") == "linger" and act.get("left", 0) <= 1:
+                act["left"] = 2
         elif w.tick - (inv["answered_at"] or inv["at"]) >= _ticks(INVITE_EXPIRE_S):
-            inv["state"] = "expired"
+            _end(w, soc, iid, "expired")
     _wait_for_cap(w, soc, wait)
 
 
 def _wait_for_cap(w, soc: dict, wait: int) -> None:
     """Nobody waits past 60 s for an invitation partner: a blocked wait_for on
-    someone you share an unfinished invitation with gives way, without penalty."""
+    someone you share a live invitation with gives way, without penalty."""
     partners: dict[str, set[str]] = {}
     for inv in soc["invites"].values():
-        if inv["state"] in INVITE_OPEN + ("accepted",):
+        if inv["state"] in INVITE_LIVE:
             partners.setdefault(inv["from"], set()).add(inv["to"])
             partners.setdefault(inv["to"], set()).add(inv["from"])
     for aid in sorted(partners):
@@ -214,6 +254,9 @@ def pull(w, a: dict, args: dict):
     if loc is None or (loc["kind"] == "actor" and loc["id"] == a["id"]):
         return False, f"don't know '{target}'; a pull is about a place, object or character", {}
     rec = state(w)["pulls"].setdefault(a["id"], {"active": [], "history": []})
+    last = max((p["at"] for p in rec["active"]), default=None)
+    if last is not None and w.tick - last < _ticks(PULL_COOLDOWN_S):
+        return False, f"you just changed a pull; one change every {PULL_COOLDOWN_S} s", {}
     key = loc["id"]
     line = args["line"][:LIMITS["line"]]
     for old in [p for p in rec["active"] if p["about"] == key]:
@@ -238,7 +281,7 @@ def self_view(w, aid: str) -> dict[str, Any]:
            for _, i in sorted(soc["invites"].items()) if i["to"] == aid and i["state"] in INVITE_OPEN]
     sent = [{"id": i["id"], "to": i["to"], "place": i["place"], "state": i["state"]}
             for _, i in sorted(soc["invites"].items())
-            if i["from"] == aid and i["state"] in INVITE_OPEN + ("accepted",)]
+            if i["from"] == aid and i["state"] in INVITE_LIVE]
     pulls = [{k: p[k] for k in ("target", "toward", "line")}
              for p in (soc["pulls"].get(aid) or {}).get("active", [])]
     out: dict[str, Any] = {}
@@ -296,9 +339,15 @@ def _source(row: dict) -> str:
     return f"agent:{who}" if who else "the village"
 
 
+def _key(row: dict) -> tuple:
+    """One row per (who learns, how, from whom, what) per session."""
+    return (row["agent"], row["kind"], row.get("source_agent"), (row.get("text") or "")[:280])
+
+
 class PrivateDesk:
     """Per-persona private inbox for one session. Sync (the planner hub reads
-    it inside `wait`); `flush` persists from the slow loop."""
+    it inside `wait`); `flush` persists. See the module docstring for what
+    survives a restart."""
 
     def __init__(self) -> None:
         self.session_id: str | None = None
@@ -306,13 +355,41 @@ class PrivateDesk:
         self.notes: dict[str, list[dict[str, Any]]] = {}
         self.fired: set[str] = set()
         self.rows: list[dict[str, Any]] = []          # knowledge rows to insert
-        self.shown: list[str] = []                    # note ids fired this session
+        self.shown: list[str] = []                    # note ids fired, not yet saved
+        self.seen: set[tuple] = set()                 # knowledge keys this session
+        self.gained: dict[str, int] = {}              # rows per persona this session
+        self.told_by: dict[str, int] = {}             # told rows per teller this session
 
-    def open(self, session_id: str, notes: list[dict[str, Any]] | None = None) -> None:
+    def open(self, session_id: str, notes: list[dict[str, Any]] | None = None,
+             known: list[dict[str, Any]] | None = None) -> None:
+        """Start (or resume) a session. Resuming the same session keeps what is
+        still in memory (undelivered knowledge, unsaved rows, fired reminders)."""
+        if session_id != self.session_id:
+            self.inbox, self.fired, self.rows, self.shown = {}, set(), [], []
+            self.seen, self.gained, self.told_by = set(), {}, {}
         self.session_id = session_id
-        self.inbox, self.notes, self.fired, self.rows, self.shown = {}, {}, set(), [], []
+        self.notes = {}
         for n in notes or []:
-            self.add_note(n["agent"], n)
+            if n["id"] not in self.fired:
+                self.add_note(n["agent"], n)
+        for row in known or []:
+            self._count(row)
+
+    def _count(self, row: dict[str, Any]) -> bool:
+        """Dedupe and caps; True when the row is new and within them."""
+        key = _key(row)
+        if key in self.seen:
+            return False
+        if self.gained.get(row["agent"], 0) >= KNOWLEDGE_PER_PERSONA:
+            return False
+        teller = row.get("source_agent") if row["kind"] == "told" else None
+        if teller and self.told_by.get(teller, 0) >= TOLD_PER_TELLER:
+            return False
+        self.seen.add(key)
+        self.gained[row["agent"]] = self.gained.get(row["agent"], 0) + 1
+        if teller:
+            self.told_by[teller] = self.told_by.get(teller, 0) + 1
+        return True
 
     def add_note(self, persona: str, note: dict[str, Any]) -> None:
         if note.get("links"):
@@ -323,6 +400,8 @@ class PrivateDesk:
         if w is None or self.session_id is None:
             return
         for row in knowledge_rows(w, events):
+            if not self._count(row):
+                continue
             self.inbox.setdefault(row["agent"], []).append(
                 {"kind": row["kind"], "text": row["text"], "source": _source(row)})
             self.rows.append({**row, "session_id": self.session_id})
@@ -338,8 +417,10 @@ class PrivateDesk:
         return False
 
     def take(self, persona: str, w) -> dict[str, Any]:
-        """New knowledge (once) and up to two reminders (each once per session)."""
-        knowledge = self.inbox.pop(persona, [])
+        """Up to KNOWLEDGE_PER_REPLY new knowledge items (each once) and up to two
+        reminders (each once per session)."""
+        box = self.inbox.get(persona, [])
+        knowledge, self.inbox[persona] = box[:KNOWLEDGE_PER_REPLY], box[KNOWLEDGE_PER_REPLY:]
         reminders: list[str] = []
         a = w.actors.get(persona) if w is not None else None
         if a is not None:
@@ -353,9 +434,10 @@ class PrivateDesk:
                 reminders.append(n["text"])
         return {"knowledge": knowledge, "reminders": reminders}
 
-    async def flush(self, sf) -> None:
+    async def flush(self, sf) -> bool:
+        """Persist new rows and fired reminders; False (kept for the next try) on failure."""
         if not self.rows and not self.shown:
-            return
+            return True
         from sqlalchemy import update
 
         from agentplatform.db import VillageKnowledge, VillageNote
@@ -372,9 +454,11 @@ class PrivateDesk:
                     await s.execute(update(VillageNote).where(VillageNote.id.in_(shown))
                                     .values(shown_session_id=sid))
                 await s.commit()
+            return True
         except Exception:
             log.warning("village: private rows not saved; retrying next loop", exc_info=True)
             self.rows, self.shown = rows + self.rows, shown + self.shown
+            return False
 
 
 async def load_notes(sf, session_id: str, personas: list[str]) -> list[dict[str, Any]]:
@@ -389,6 +473,24 @@ async def load_notes(sf, session_id: str, personas: list[str]) -> list[dict[str,
             .order_by(VillageNote.created_at))).scalars()
         return [{"id": r.id, "agent": r.agent, "text": r.text, "links": r.links or []}
                 for r in rows if r.links]
+
+
+async def load_known(sf, session_id: str) -> list[dict[str, Any]]:
+    """This session's saved knowledge rows (keys and counts only feed the caps)."""
+    from sqlalchemy import select
+
+    from agentplatform.db import VillageKnowledge
+    async with sf() as s:
+        rows = (await s.execute(select(VillageKnowledge).where(
+            VillageKnowledge.session_id == session_id))).scalars()
+        return [{"agent": r.agent, "kind": r.kind, "source_agent": r.source_agent, "text": r.text}
+                for r in rows]
+
+
+async def open_desk(desk: PrivateDesk, sf, session_id: str, personas: list[str]) -> None:
+    """(Re)open the desk for a session: save what is pending first, then reload."""
+    await desk.flush(sf)
+    desk.open(session_id, await load_notes(sf, session_id, personas), await load_known(sf, session_id))
 
 
 # --- install -----------------------------------------------------------------------------

@@ -69,12 +69,28 @@ def test_decline_creates_no_visit_and_later_keeps_it_answerable():
     iid = ops(w, {"op": "invite", "to": "kai", "place": "dock", "line": "dock?"}).data["ops"][0]["invite_id"]
     assert cmd(w, "answer", "kai", invite_id=iid, reply="later").state == "applied"
     assert invites(w)[iid]["state"] == "later"
+    twice = cmd(w, "answer", "kai", invite_id=iid, reply="later")          # no "later" spam
+    assert twice.state == "refused"
     assert cmd(w, "answer", "kai", invite_id=iid, reply="decline").state == "applied"
     run(w, 20)
-    assert invites(w)[iid]["state"] == "declined"
+    assert iid not in invites(w)                                           # finished: pruned
     assert all(s["op"] != "visit" for s in w.actors["kai"]["queue"])
     again = cmd(w, "answer", "kai", invite_id=iid, reply="accept")
-    assert again.state == "refused" and "already declined" in again.reason
+    assert again.state == "refused"
+
+
+def test_re_inviting_after_an_ending_waits_for_a_cooldown():
+    w = world()
+    iid = ops(w, {"op": "invite", "to": "kai", "place": "dock", "line": "dock?"}).data["ops"][0]["invite_id"]
+    cmd(w, "answer", "kai", invite_id=iid, reply="decline")
+    run(w, 2)
+    soon = ops(w, {"op": "invite", "to": "kai", "place": "dock", "line": "please?"})
+    assert soon.state == "refused" and "few minutes" in soon.data["ops"][0]["reason"]
+    back = ops(w, {"op": "invite", "to": "pai", "place": "dock", "line": "me then?"}, persona="kai")
+    assert back.state == "refused"                                         # the pair, either way
+    run(w, social.INVITE_COOLDOWN_S * TICK_HZ)
+    assert ops(w, {"op": "invite", "to": "kai", "place": "dock", "line": "now?"}).state == "applied"
+    assert social.state(w)["cooldown"] == {}
 
 
 def test_invitation_checks():
@@ -84,10 +100,23 @@ def test_invitation_checks():
     assert ops(w, {"op": "invite", "to": "kai", "place": "the moon", "line": "x"}).state == "refused"
     assert ops(w, {"op": "invite", "to": "kai", "place": "dock", "line": "x"}).state == "applied"
     dup = ops(w, {"op": "invite", "to": "kai", "place": "square", "line": "y"})
-    assert dup.state == "refused" and "already invited" in dup.data["ops"][0]["reason"]
+    assert dup.state == "refused" and "already have an invitation" in dup.data["ops"][0]["reason"]
     (iid,) = invites(w)
     assert cmd(w, "answer", "olu", invite_id=iid, reply="accept").state == "refused"   # not for olu
     assert cmd(w, "answer", "kai", invite_id="i99", reply="accept").state == "refused"
+
+
+def test_accept_that_cannot_queue_the_visit_is_refused_and_the_invite_stays_open():
+    w = world()
+    iid = ops(w, {"op": "invite", "to": "kai", "place": "dock", "line": "dock?"}).data["ops"][0]["invite_id"]
+    w.closing["no_big"] = True
+    kai = w.actors["kai"]
+    from agentplatform.village import tasks
+    kai["queue"] = [{"op": "rest", "id": f"f{i}", "state": "queued", "deps": [], "target": None}
+                    for i in range(tasks.QUEUE_CAP)]                      # a full list
+    res = cmd(w, "answer", "kai", invite_id=iid, reply="accept")
+    assert res.state == "refused" and "stays open" in res.reason
+    assert invites(w)[iid]["state"] == "open" and invites(w)[iid]["answered_at"] is None
 
 
 def test_accepted_visit_meets_and_records_who_sat_together():
@@ -96,37 +125,63 @@ def test_accepted_visit_meets_and_records_who_sat_together():
     append(w, [{"op": "visit", "target": "dock", "id": "pv"}])
     res = cmd(w, "answer", "kai", invite_id=iid, reply="accept")
     assert res.state == "applied" and res.data["visit_step"] == f"v{iid}"
-    assert w.actors["kai"]["queue"][-1]["op"] == "visit"
+    step = w.actors["kai"]["queue"][-1]
+    x, y = LANDMARKS["dock"]
+    assert step["op"] == "visit" and step["target"] == f"tile:{x},{y}"     # the resolved spot
     evs = run(w, 400)
     met = [e for e in evs if e.kind == "visit_started" and e.data.get("together")]
     assert len(met) == 1 and set(met[0].subjects) == {"pai", "kai"}
-    assert invites(w)[iid]["state"] == "met"
+    assert iid not in invites(w)
     assert social.state(w)["visits"][0]["who"] == ["pai", "kai"]
 
 
-def test_nobody_waits_past_60_seconds():
-    w = world()
-    iid = ops(w, {"op": "invite", "to": "kai", "place": "dock", "line": "dock?"}).data["ops"][0]["invite_id"]
-    cmd(w, "answer", "kai", invite_id=iid, reply="accept")
-    kai = w.actors["kai"]
-    ops(w, {"op": "remove", "step_id": f"v{iid}"}, persona="kai")      # kai changes its mind
-    far(w, "kai")
-    append(w, [{"op": "visit", "target": "dock", "id": "pv"}])
+def _wait_alone_at_dock(w, iid):
+    """pai visits the dock for an accepted invitation kai never keeps; returns
+    (tick pai arrived, tick its visit step finished)."""
     done_at = arrived = None
-    for _ in range(WAIT_TICKS + 600):
+    for _ in range(WAIT_TICKS + 2000):
         for e in w.step():
             if e.kind == "visit_started" and e.actor == "pai" and arrived is None:
                 arrived = w.tick
             if e.kind == "step_done" and e.data.get("step") == "pv":
                 done_at = w.tick
         if done_at:
-            break
-    assert arrived is not None and done_at is not None
+            return arrived, done_at
+    raise AssertionError("pai never finished its visit")
+
+
+def test_nobody_waits_past_60_seconds():
+    w = world()
+    iid = ops(w, {"op": "invite", "to": "kai", "place": "dock", "line": "dock?"}).data["ops"][0]["invite_id"]
+    cmd(w, "answer", "kai", invite_id=iid, reply="accept")
+    ops(w, {"op": "remove", "step_id": f"v{iid}"}, persona="kai")      # kai changes its mind
+    far(w, "kai")
+    append(w, [{"op": "visit", "target": "dock", "id": "pv"}])
+    arrived, done_at = _wait_alone_at_dock(w, iid)
     waited = done_at - arrived
     assert waited > 10 * TICK_HZ                      # it did wait, longer than a plain visit
     assert waited <= WAIT_TICKS + 2 * TICK_HZ         # ...but not past 60 s
-    assert invites(w)[iid]["state"] == "lapsed"
-    assert kai["queue"] == [] or all(s["op"] != "visit" for s in kai["queue"])
+    assert iid not in invites(w)                      # lapsed and pruned
+
+
+def test_the_wait_clock_starts_from_someone_actually_at_the_place():
+    w = world()
+    iid = ops(w, {"op": "invite", "to": "kai", "place": "dock", "line": "dock?"}).data["ops"][0]["invite_id"]
+    cmd(w, "answer", "kai", invite_id=iid, reply="accept")
+    ops(w, {"op": "remove", "step_id": f"v{iid}"}, persona="kai")
+    far(w, "kai")
+    inv = invites(w)[iid]
+    w.actors["pai"]["x"], w.actors["pai"]["y"] = inv["x"], inv["y"]       # passing the dock early
+    run(w, 1)
+    assert "pai" in inv["arrived"]
+    far(w, "pai", (40, 10))                                               # ...and leaving
+    run(w, 1)
+    assert inv["arrived"] == {}
+    run(w, WAIT_TICKS)                                                    # time passes elsewhere
+    assert invites(w)[iid]["state"] == "accepted"                         # not lapsed by the old pass
+    append(w, [{"op": "visit", "target": "dock", "id": "pv"}])
+    arrived, done_at = _wait_alone_at_dock(w, iid)
+    assert done_at - arrived > 10 * TICK_HZ                               # a full wait from arrival
 
 
 def test_a_wait_for_an_invitation_partner_gives_way_after_60_seconds():
@@ -148,16 +203,27 @@ def test_a_wait_for_an_invitation_partner_gives_way_after_60_seconds():
 
 def test_visits_never_use_set_aside_supplies():
     w = world()
+    run(w, 1)
+    # Isolate from residents: they gather and regrow material on their own (T2),
+    # which is not what this checks. They are seeded once, so they stay gone.
+    for aid in [k for k, a in w.actors.items() if a["kind"] != "character"]:
+        del w.actors[aid]
     pai = w.actors["pai"]
     pid = w.new_piece("wood", pai["x"], pai["y"], f"carry:{pai['id']}")
+    spare = w.new_piece("reeds", pai["x"], pai["y"])
     assert ops(w, {"op": "set_aside", "material": "wood", "n": 1}).state == "applied"
+    assert ops(w, {"op": "set_aside", "pieces": [spare]}).state == "applied"
+    aside = {p: dict(w.pieces[p]) for p in (pid, spare)}
     before = w.material_counts()
     iid = ops(w, {"op": "invite", "to": "kai", "place": "dock", "line": "dock?"}).data["ops"][0]["invite_id"]
     append(w, [{"op": "visit", "target": "dock", "id": "pv"}])
     cmd(w, "answer", "kai", invite_id=iid, reply="accept")
-    run(w, 400)
-    assert invites(w)[iid]["state"] == "met"
+    evs = run(w, 400)
+    assert [e for e in evs if e.kind == "visit_started" and e.data.get("together")]
+    assert sorted(a for a in w.actors if w.actors[a]["kind"] != "character") == []
     assert w.pieces[pid]["aside"] == "pai" and pid in pai["carry"]
+    assert w.pieces[spare] == aside[spare]                      # untouched where it lay
+    assert not [e for e in evs if e.kind == "pickup"]           # nobody took anything
     assert w.material_counts() == before
 
 
@@ -174,14 +240,19 @@ def test_conflict_rule_gives_a_blocked_reason():
 
 # --- pulls ----------------------------------------------------------------------------------
 
+PULL_TICKS = social.PULL_COOLDOWN_S * TICK_HZ
+
+
 def test_a_changed_pull_keeps_its_history_and_at_most_three_are_active():
     w = world()
     assert cmd(w, "pull", target="dock", toward="toward", line="I like the dock at dusk.").state == "applied"
+    run(w, PULL_TICKS)
     assert cmd(w, "pull", target="dock", toward="away", line="The dock is too busy now.").state == "applied"
     rec = social.state(w)["pulls"]["pai"]
     assert [p["line"] for p in rec["active"]] == ["The dock is too busy now."]
     assert [p["line"] for p in rec["history"]] == ["I like the dock at dusk."]
     for place in ("square", "workshop", "kai"):
+        run(w, PULL_TICKS)
         assert ops(w, {"op": "pull", "target": place, "toward": "toward", "line": f"drawn to {place}"}
                    ).state == "applied"
     assert len(rec["active"]) == LIMITS["pulls_active"]
@@ -190,6 +261,15 @@ def test_a_changed_pull_keeps_its_history_and_at_most_three_are_active():
     bad = cmd(w, "pull", target="dock", toward="sideways", line="x")
     assert bad.state == "refused"
     assert glue.EngineView(lambda: w).look("pai")["self"]["pulls"][0]["target"] == "square"
+
+
+def test_pulls_are_rate_limited():
+    w = world()
+    assert cmd(w, "pull", target="dock", toward="toward", line="a").state == "applied"
+    fast = cmd(w, "pull", target="dock", toward="toward", line="b")
+    other = cmd(w, "pull", target="square", toward="toward", line="c")
+    assert fast.state == other.state == "refused"
+    assert len([e for e in w.drain_events() if e.kind == "pull_set"]) == 1
 
 
 def test_pull_toward_a_character_addresses_them():
@@ -397,10 +477,85 @@ async def test_a_new_linked_note_reminds_the_planner_inside_its_wait(sf, produce
     note = {"action": "note", "args": {"request_id": "n1", "text": "I sat here with Kai once",
                                        "links": [f"tile:{pai['x']},{pai['y']}"]}}
     assert (await village.port.call("pai", run_id, note))["data"]["state"] == "accepted"
-    reply = await village.hub.wait("pai", "0")
+    from agentplatform.village.commands import Caller
+    planner = Caller(run_id="p1", agent="village-planner", persona="pai", role="planner", slot=None,
+                     session_id="t2", session_state="live")
+    reply = await village.port.handler.read(planner, "wait", {"cursor": "0"})
     assert reply["reminders"] == ["I sat here with Kai once"]
     assert "I sat here with Kai once" not in repr(village.view.look("pai"))
-    await village.tend()
-    async with sf() as s:
+    async with sf() as s:          # saved before the reply left: no tend() needed
         from agentplatform.db import VillageNote
         assert (await s.execute(select(VillageNote))).scalars().one().shown_session_id == "t2"
+    # a resume (or a fresh engine process) never fires it again this session
+    await village.resume()
+    fresh = social.PrivateDesk()
+    await social.open_desk(fresh, sf, "t2", ["pai"])
+    for desk in (village.desk, fresh):
+        assert desk.take("pai", eng.world)["reminders"] == []
+
+
+# --- desk durability and caps --------------------------------------------------------------------------
+
+def _tell(w, claim, persona="pai"):
+    ops(w, {"op": "tell", "line": "listen", "claim": claim}, persona=persona)
+
+
+def test_knowledge_is_deduped_capped_per_teller_and_paced_per_reply():
+    w = world()
+    far(w, "olu")
+    desk = social.PrivateDesk()
+    desk.open("s1")
+    for i in range(social.TOLD_PER_TELLER + 10):
+        _tell(w, f"claim {i}")
+        _tell(w, f"claim {i}")                     # repeats add nothing
+    desk.observe(w, w.drain_events())
+    assert len(desk.rows) == social.TOLD_PER_TELLER
+    got = []
+    while True:
+        part = desk.take("kai", w)["knowledge"]
+        if not part:
+            break
+        assert len(part) <= social.KNOWLEDGE_PER_REPLY
+        got += part
+    assert len(got) == social.TOLD_PER_TELLER
+
+
+def test_knowledge_per_persona_cap_holds_across_tellers():
+    w = world()
+    desk = social.PrivateDesk()
+    desk.open("s1")
+    for i in range(social.KNOWLEDGE_PER_PERSONA + 20):     # saw rows have no teller cap
+        desk.observe(w, [c.Event(0, "rule_outcome", "pai", [], f"outcome {i}",
+                                 {"claim": f"c{i}", "witnesses": ["kai", "pai"]})])
+    assert desk.gained["kai"] == social.KNOWLEDGE_PER_PERSONA
+    assert sum(1 for r in desk.rows if r["agent"] == "kai") == social.KNOWLEDGE_PER_PERSONA
+
+
+def test_reopening_the_same_session_keeps_unsaved_state():
+    w = world()
+    desk = social.PrivateDesk()
+    note = {"id": "n1", "agent": "pai", "text": "here again", "links": ["kai"]}
+    desk.open("s1", [note])
+    _tell(w, "clay must dry", persona="kai")
+    desk.observe(w, w.drain_events())
+    assert desk.take("pai", w)["reminders"] == ["here again"]
+    desk.open("s1", [note])                       # resume before any flush
+    assert desk.take("pai", w)["reminders"] == []
+    assert desk.shown == ["n1"] and len(desk.rows) == 2
+    desk.open("s2", [note])                       # a new session starts clean
+    assert desk.rows == [] and desk.take("pai", w)["reminders"] == ["here again"]
+
+
+async def test_dedupe_and_caps_survive_a_process_restart(sf):
+    w = world()
+    far(w, "olu")
+    desk = social.PrivateDesk()
+    await social.open_desk(desk, sf, "s1", ["pai", "kai", "olu"])
+    _tell(w, "reed rope snaps")
+    desk.observe(w, w.drain_events())
+    await desk.flush(sf)
+    fresh = social.PrivateDesk()
+    await social.open_desk(fresh, sf, "s1", ["pai", "kai", "olu"])
+    _tell(w, "reed rope snaps")
+    fresh.observe(w, w.drain_events())
+    assert fresh.rows == [] and fresh.gained == {"kai": 1} and fresh.told_by == {"pai": 1}

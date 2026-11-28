@@ -149,6 +149,9 @@ class EngineHandler:
             if hub is None or hub.session_id != caller.session_id:
                 raise Refused(503, "the village is not running this session")
             reply = await hub.wait(caller.persona, str(args.get("cursor") or "0"))
+            # Save fired reminders (and derived knowledge) before the model sees them,
+            # so a restart can't fire the same reminder twice in a session.
+            await self.v.desk.flush(self.v.sf)
             row = hub.take_wait_cycle(caller.persona)
             if row is not None:
                 try:                       # durable "last wait"; never costs the planner its reply
@@ -303,7 +306,7 @@ class Village:
         self.rules = await self.engine.store.rules()
         self.players = list(self.rules["players"])
         self.session, self._status = row, {}
-        self.desk.open(row.id, await social.load_notes(self.sf, row.id, self.players))
+        await social.open_desk(self.desk, self.sf, row.id, self.players)
         self.hub = PlannerHub(self.view, self.rules, session_id=row.id, clock=self.clock)
         self.supervisor = runs.PlannerSupervisor(
             self.sf, self.producer, session_id=row.id, personas=self.players,
@@ -333,6 +336,7 @@ class Village:
         """T-0 (after the close snapshot): stop every mind, launch nothing more."""
         if self.hub is not None:
             self.hub.session_state("closed")
+        await self.desk.flush(self.sf)
         scheduler, supervisor = self.scheduler, self.supervisor
         self.scheduler = self.supervisor = None
         if scheduler is not None:
