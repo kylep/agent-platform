@@ -81,14 +81,34 @@ def test_bidi_and_stray_joiners_still_go():
 
 def test_detection_is_linear():
     import time
-    for evil in ("a." * 20000, "a" * 40000, ". " * 20000, "[." * 20000, "a-" * 20000):
-        t0 = time.perf_counter()
-        tg.has_link(evil)
-        assert time.perf_counter() - t0 < 0.2, evil[:6]
-        t0 = time.perf_counter()
+
+    def best(fn, text):
+        # Best of three: a loaded box (the backend suite runs 3 workers on a
+        # shared node) inflates a single timing several-fold, never deflates it.
+        runs = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            fn(text)
+            runs.append(time.perf_counter() - t0)
+        return min(runs)
+
+    def guard_refuses(text):
         with pytest.raises(tg.TextRefused):
-            tg.guard(evil, cap=140)
-        assert time.perf_counter() - t0 < 0.2, evil[:6]
+            tg.guard(text, cap=140)
+
+    # (unit, repeats) pairs: the 40,000-character adversarial inputs this guard
+    # exists for. Linear scales ~4x for 4x the input, quadratic ~16x, so a ratio
+    # gate measures the property in the name whatever the machine's speed or
+    # load; the 5s ceiling still catches an outright blowup (an absolute 0.2s
+    # failed at 0.26s under load although the solo worst case is ~0.1s).
+    for unit, reps in (("a.", 20000), ("a", 40000), (". ", 20000), ("[.", 20000), ("a-", 20000)):
+        evil = unit * reps
+        quarter = unit * (reps // 4)
+        for fn in (tg.has_link, guard_refuses):
+            small = max(best(fn, quarter), 0.005)    # floor: sub-5ms timings are noise
+            big = best(fn, evil)
+            assert big < 9 * small, f"{unit!r}: {big:.3f}s for {len(evil)} chars vs {small:.3f}s for {len(quarter)}"
+            assert big < 5.0, f"{unit!r}: {big:.2f}s"
 
 
 def test_caps_hold_after_normalising_and_lines_are_one_line():
