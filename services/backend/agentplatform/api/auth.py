@@ -602,14 +602,21 @@ async def _authenticate_tool_call(request: Request, token: str,
 
 
 async def _current_run(request, run_id):
-    from agentplatform.db import Run
-    from agentplatform.authority import ensure_run_authority
+    from agentplatform.db import ACTIVE_STATES, Run, utcnow
+    from agentplatform.authority import run_authority_loss
     async with request.app.state.session_factory() as session:
         run = await session.get(Run, run_id)
-        allowed = run is not None and await ensure_run_authority(session, run)
+        if run is None:
+            return False
+        reason = await run_authority_loss(session, run)
+        # A live run refused mid-flight would otherwise still end `succeeded`
+        # with nothing on its record (OPS-62): stamp the first refusal only.
+        if reason and run.state in ACTIVE_STATES and run.authority_lost_at is None:
+            run.authority_lost_at = utcnow()
+            run.authority_lost_reason = reason
         # Persist silent lease revocations even when rejecting the credential.
         await session.commit()
-        return allowed
+        return reason is None
 
 
 async def _verify_run_token(request: Request, token: str, agent: str) -> dict | None:
