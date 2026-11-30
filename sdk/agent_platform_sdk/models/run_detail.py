@@ -42,6 +42,8 @@ class RunDetail:
         tool_calls (int):
         trigger (str):
         agent_version (int | None | Unset):
+        authority_lost_at (None | str | Unset):
+        authority_lost_reason (None | str | Unset):
         fallback_reason (None | str | Unset):
         fallback_used (bool | Unset):  Default: False.
         initiated_by (None | str | Unset):
@@ -77,6 +79,8 @@ class RunDetail:
     tool_calls: int
     trigger: str
     agent_version: int | None | Unset = UNSET
+    authority_lost_at: None | str | Unset = UNSET
+    authority_lost_reason: None | str | Unset = UNSET
     fallback_reason: None | str | Unset = UNSET
     fallback_used: bool | Unset = False
     initiated_by: None | str | Unset = UNSET
@@ -147,6 +151,18 @@ class RunDetail:
             agent_version = UNSET
         else:
             agent_version = self.agent_version
+
+        authority_lost_at: None | str | Unset
+        if isinstance(self.authority_lost_at, Unset):
+            authority_lost_at = UNSET
+        else:
+            authority_lost_at = self.authority_lost_at
+
+        authority_lost_reason: None | str | Unset
+        if isinstance(self.authority_lost_reason, Unset):
+            authority_lost_reason = UNSET
+        else:
+            authority_lost_reason = self.authority_lost_reason
 
         fallback_reason: None | str | Unset
         if isinstance(self.fallback_reason, Unset):
@@ -232,6 +248,10 @@ class RunDetail:
         )
         if agent_version is not UNSET:
             field_dict["agent_version"] = agent_version
+        if authority_lost_at is not UNSET:
+            field_dict["authority_lost_at"] = authority_lost_at
+        if authority_lost_reason is not UNSET:
+            field_dict["authority_lost_reason"] = authority_lost_reason
         if fallback_reason is not UNSET:
             field_dict["fallback_reason"] = fallback_reason
         if fallback_used is not UNSET:
@@ -357,6 +377,26 @@ class RunDetail:
 
         agent_version = _parse_agent_version(d.pop("agent_version", UNSET))
 
+        def _parse_authority_lost_at(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        authority_lost_at = _parse_authority_lost_at(d.pop("authority_lost_at", UNSET))
+
+        def _parse_authority_lost_reason(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        authority_lost_reason = _parse_authority_lost_reason(
+            d.pop("authority_lost_reason", UNSET)
+        )
+
         def _parse_fallback_reason(data: object) -> None | str | Unset:
             if data is None:
                 return data
@@ -459,6 +499,8 @@ class RunDetail:
             tool_calls=tool_calls,
             trigger=trigger,
             agent_version=agent_version,
+            authority_lost_at=authority_lost_at,
+            authority_lost_reason=authority_lost_reason,
             fallback_reason=fallback_reason,
             fallback_used=fallback_used,
             initiated_by=initiated_by,

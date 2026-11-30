@@ -220,6 +220,9 @@ async def get_run(request: Request, run_id: str):
                   "tokens_in": run.tokens_in, "tokens_out": run.tokens_out,
                   "tool_calls": run.tool_calls, "secrets_granted": sorted(set(granted)),
                   "permission_denials": run.permission_denials or [],
+                  "authority_lost_at": (run.authority_lost_at.isoformat()
+                                        if run.authority_lost_at else None),
+                  "authority_lost_reason": run.authority_lost_reason,
                   "parent_run_id": run.parent_run_id, "depth": run.depth or 0,
                   "requested_by": run.requested_by,
                   "initiated_by": run.initiated_by,

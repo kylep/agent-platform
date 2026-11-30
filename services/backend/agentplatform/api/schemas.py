@@ -340,6 +340,10 @@ class RunDetail(RunSummary):
     tool_calls: int
     secrets_granted: list[str]
     permission_denials: list[dict]
+    # OPS-62: when the API first refused this run's credential while it was
+    # live, and why. Null for a run that kept its authority to the end.
+    authority_lost_at: str | None = None
+    authority_lost_reason: str | None = None
     parent_run_id: str | None
     depth: int
     requested_by: str

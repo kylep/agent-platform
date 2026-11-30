@@ -128,6 +128,12 @@ class Run(Base):
     # `permission_denials`). A non-empty list on a least-privilege agent is a
     # signal the agent tried something outside its allow-list.
     permission_denials: Mapped[list] = mapped_column(JSON, default=list)
+    # The first time the API refused this run's credential while the run was
+    # still live (OPS-62), and why (authority.run_authority_loss). Set once by
+    # api/auth._current_run; the recorder never touches it, so a run that
+    # ends `succeeded` after its authority lapsed still says so.
+    authority_lost_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    authority_lost_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # Set when this run's conversation reply has been published. The reply text
     # (`result`) and the terminal state arrive on *different* Kafka topics, so
     # both consumers race to publish; this is the claim that makes it once.
