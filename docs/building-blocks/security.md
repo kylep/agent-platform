@@ -38,7 +38,11 @@ chat messages. Anything it reads can try to talk it into misbehaving
 (prompt injection). So the platform never gives a normal agent the three
 things an attacker needs all at once: untrusted input, a credential worth
 stealing, and a way to send data out. Shell and file tools (Bash, Read,
-Write, Edit) are hard-denied for ordinary runs. **Dev runs** — agents with
+Write, Edit) are hard-denied for ordinary runs — on Claude with
+`--disallowedTools`, on Codex by turning off its own shell
+(`features.shell_tool = false`) and its `apply_patch` tool (a pinned copy
+of the binary's bundled model catalog with `apply_patch_tool_type` nulled,
+via `model_catalog_json`). **Dev runs** — agents with
 `role: dev`, such as the seeded coder —
   which get a real shell on the [Workbench](workbench.md): a bigger pod on
   the `runner-dev` image, an *anonymous* clone of the public repository on a

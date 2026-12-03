@@ -302,6 +302,30 @@ def _upload_codex_auth(run_id: str, auth: Path, original_hash: str) -> None:
         print(f"codex credential refresh upload skipped: {e}", flush=True)
 
 
+def _codex_catalog_without_patch(home: Path) -> Path:
+    """The binary's bundled model catalog with `apply_patch` switched off.
+
+    Codex has no config key for its patch tool: it registers `apply_patch`
+    whenever the model's catalog entry names an `apply_patch_tool_type`. So
+    the runner dumps the catalog this exact binary ships (`--bundled`: no
+    network refresh), nulls that field on every model, and pins it with
+    `model_catalog_json`. Any failure raises — a non-dev run never starts
+    with the patch tool silently left on."""
+    codex = os.environ.get("CODEX_BIN", "codex")
+    out = subprocess.run([codex, "debug", "models", "--bundled"],
+                         capture_output=True, text=True, timeout=60, check=True)
+    catalog = json.loads(out.stdout)
+    models = catalog["models"]
+    if not isinstance(models, list) or not models:
+        raise ValueError("codex bundled model catalog is empty")
+    for model in models:
+        model["apply_patch_tool_type"] = None
+    path = home / "agent-platform-models.json"
+    path.write_text(json.dumps(catalog))
+    path.chmod(0o600)
+    return path
+
+
 def _write_codex_config(dev: bool, instructions: str = "",
                         playwright_state: Path | None = None) -> Path:
     """Write the noninteractive policy and broker config used by Codex."""
@@ -312,6 +336,14 @@ def _write_codex_config(dev: bool, instructions: str = "",
              # ensure_ascii would escape emoji as UTF-16 surrogate pairs,
              # which TOML rejects: one emoji in a prompt broke every Codex run.
              f'developer_instructions = {json.dumps(instructions, ensure_ascii=False)}']
+    if not dev:
+        # Codex's twin of `--disallowedTools` (_SENSITIVE_TOOLS): a non-dev run
+        # gets no built-in shell (`exec_command`/`write_stdin`, removed by
+        # `features.shell_tool = false` below) and no `apply_patch` (removed by
+        # this catalog). Hosted and MCP tools are untouched. A dev run keeps
+        # both, as a Claude dev run keeps Bash/Edit.
+        lines.append('model_catalog_json = '
+                     + json.dumps(str(_codex_catalog_without_patch(home))))
     if proxy:
         # Kubernetes is the execution sandbox. The first-party provider keeps
         # its hosted tools, while the broker discards these placeholders and
@@ -359,6 +391,8 @@ def _write_codex_config(dev: bool, instructions: str = "",
                   f'{json.dumps(str(Path.home() / ".agents" / "skills"))} = "read"',
                   '', '[permissions.agent-platform.filesystem.":workspace_roots"]',
                   f'"." = {json.dumps("write" if dev else "read")}']
+    if not dev:
+        lines += ['', '[features]', 'shell_tool = false']
     lines += ['', '[shell_environment_policy]', 'inherit = "core"', '',
               '[shell_environment_policy.filters]', '"AP_*" = "exclude"',
               '"*TOKEN*" = "exclude"', '"*SECRET*" = "exclude"',

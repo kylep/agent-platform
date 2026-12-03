@@ -7,6 +7,19 @@ import pytest
 import runner
 import workbench
 
+_REAL_CODEX_CATALOG = runner._codex_catalog_without_patch
+
+
+@pytest.fixture(autouse=True)
+def _stub_codex_catalog(monkeypatch):
+    # Fake codex binaries in these tests answer every argv with run output, so
+    # the catalog dump is stubbed here; test_codex_catalog_* drive the real one.
+    def stub(home):
+        path = home / "agent-platform-models.json"
+        path.write_text('{"models": [{"slug": "gpt-6-sol", "apply_patch_tool_type": null}]}')
+        return path
+    monkeypatch.setattr(runner, "_codex_catalog_without_patch", stub)
+
 
 def test_verified_plugin_skill_installs_without_plugin_authority(tmp_path, monkeypatch):
     """A run receives only its assigned, checksum-pinned SKILL.md."""
@@ -198,6 +211,54 @@ def test_codex_broker_mode_uses_only_placeholder_login(tmp_path, monkeypatch):
     assert auth["auth_mode"] == "chatgpt"
     assert auth["tokens"]["refresh_token"] == "agent-platform-placeholder"
     assert "/Users/" not in json.dumps(auth)
+
+
+@pytest.mark.parametrize("proxy", ["", "http://codex-proxy"])
+def test_codex_non_dev_run_has_no_shell_or_patch_tool(tmp_path, monkeypatch, proxy):
+    """GEN-12: the Codex twin of Claude's --disallowedTools Bash/Read/Write/Edit."""
+    import tomllib
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AP_CODEX_PROXY_URL", proxy)
+    config = tomllib.loads(runner._write_codex_config(False).read_text())
+    assert config["features"]["shell_tool"] is False
+    catalog = json.loads(Path(config["model_catalog_json"]).read_text())
+    assert catalog["models"]
+    assert all(m["apply_patch_tool_type"] is None for m in catalog["models"])
+
+
+@pytest.mark.parametrize("proxy", ["", "http://codex-proxy"])
+def test_codex_dev_run_keeps_shell_and_patch_tool(tmp_path, monkeypatch, proxy):
+    import tomllib
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AP_CODEX_PROXY_URL", proxy)
+    config = tomllib.loads(runner._write_codex_config(True).read_text())
+    assert "features" not in config and "model_catalog_json" not in config
+
+
+def test_codex_catalog_nulls_apply_patch_from_the_bundled_dump(tmp_path, monkeypatch):
+    fake = tmp_path / "codex"
+    fake.write_text('#!/bin/sh\n[ "$*" = "debug models --bundled" ] || exit 9\n'
+                    'echo \'{"models":[{"slug":"a","apply_patch_tool_type":"freeform",'
+                    '"shell_type":"unified_exec"},{"slug":"b","apply_patch_tool_type":"function"}]}\'\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("CODEX_BIN", str(fake))
+    path = _REAL_CODEX_CATALOG(tmp_path)
+    models = json.loads(path.read_text())["models"]
+    assert [m["apply_patch_tool_type"] for m in models] == [None, None]
+    assert models[0]["shell_type"] == "unified_exec"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("script", ["exit 1", "echo not-json", "echo '{\"models\": []}'"])
+def test_codex_catalog_failure_fails_closed(tmp_path, monkeypatch, script):
+    fake = tmp_path / "codex"
+    fake.write_text("#!/bin/sh\n" + script + "\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("CODEX_BIN", str(fake))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(runner, "_codex_catalog_without_patch", _REAL_CODEX_CATALOG)
+    with pytest.raises(Exception):
+        runner._write_codex_config(False)
 
 
 def test_install_credentials_prefers_claude_proxy(tmp_path, monkeypatch):
