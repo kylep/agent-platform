@@ -19,6 +19,7 @@ ARTIFACT = 'e84a7acc23943b7a589852cf6da122f0b925631b7884f297a001303dff54ffe6'
 PREPROCESS = 'gemma-search-v1-utf8-1024'
 GENERATION = ARTIFACT + ':' + PREPROCESS
 DIMENSIONS = 768
+EMBED_BATCH = 4
 
 
 def bounded(value, size=1024):
@@ -49,6 +50,13 @@ async def embed(settings, inputs):
     if len(vectors) != len(inputs) or any(len(v) != DIMENSIONS or
             any(not isinstance(x, (int, float)) or not math.isfinite(x) for x in v) for v in vectors):
         raise ValueError('invalid embedding dimensions/values')
+    return vectors
+
+
+async def embed_all(settings, inputs):
+    vectors = []
+    for i in range(0, len(inputs), EMBED_BATCH):
+        vectors += await embed(settings, inputs[i:i + EMBED_BATCH])
     return vectors
 
 
@@ -117,8 +125,11 @@ async def reconcile(sf, settings, batch=4):
         try:
             index_settings = settings.model_copy(update={
                 'memory_embedding_timeout_seconds': settings.memory_index_embedding_timeout_seconds})
-            vectors = await embed(index_settings, ['title: ' + bounded(memory.key or 'none', 128) + ' | text: ' + t
-                                             for t in chunks(memory)])
+            texts = ['title: ' + bounded(memory.key or 'none', 128) + ' | text: ' + t for t in chunks(memory)]
+            # Small batches, each with its own timeout: one 16-chunk request on the
+            # single-thread CPU embedder exceeds the limit (long notes never indexed)
+            # and would also hold the queue ahead of live query embeds.
+            vectors = await embed_all(index_settings, texts)
         except (httpx.HTTPError, TimeoutError, ValueError):
             # A bad record/outage must not starve the rest of the durable scan.
             async with sf() as s:
