@@ -65,3 +65,20 @@ def test_joinable_metadata_is_bounded_and_allowlisted():
     assert len(details['sources'])==20 and details['sources_truncated']
     assert details['retrieval']=={'state':'degraded','reason':'source_changed','policy':'rank-v2','generation':'model-v1'}
     assert 'PRIVATE' not in json.dumps(details)
+
+
+def test_hybrid_read_without_action_applies_read_default(monkeypatch):
+    monkeypatch.setattr(broker, '_rate_ok', lambda *a: True)
+    async def identity(): return {'agent':'one', 'run_id':'r', 'tools':['mcp__platform__memory']}
+    monkeypatch.setattr(broker, '_whoami', identity)
+    audits=[]
+    async def audit(*a, **k): audits.append(a[5])
+    monkeypatch.setattr(broker, '_audit', audit)
+    calls=[]
+    async def request(method, path, **k):
+        calls.append(path)
+        return httpx.Response(200, text=json.dumps({'memories':[]}), request=httpx.Request('POST','http://api'))
+    monkeypatch.setattr(broker, '_request', request)
+    tool=broker.CustomTool(name='memory',description='m',parameters={'type':'object'})
+    asyncio.run(tool.run({'mode':'hybrid','q':'needle'}))
+    assert calls == ['/api/memory-hybrid'] and 'deny:hybrid-read-only' not in audits

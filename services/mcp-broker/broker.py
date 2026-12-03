@@ -603,6 +603,8 @@ class CustomTool(Tool):
         if self.name == "discord_chat":
             return ToolResult(content="error: discord_chat is retired; use the owned-account discord connector Tool")
         if self.name == 'memory' and arguments.get('mode') == 'hybrid':
+            if arguments.get('action') is None:
+                arguments = {**arguments, 'action': 'read'}  # documented default
             if arguments.get('action') != 'read':
                 await _audit(agent, run_id, initiated_by, self.name, arguments, 'deny:hybrid-read-only', t0)
                 return ToolResult(content='error: hybrid mode is read-only')
