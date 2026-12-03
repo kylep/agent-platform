@@ -156,3 +156,8 @@ async def test_a_digest_that_keeps_failing_is_rejected_not_retried_forever(sf):
     assert len(calls) == 2
     assert producer.published == [("app.news.item.rejected", "r" * 32,
         {"day": "", "reason": "ingest-error", "run_id": "r" * 32})]
+
+
+def test_daily_counts_is_bounded_to_13_weeks():
+    view = next(v for v in bundle()["views"] if v["view"] == "daily_counts")
+    assert view["filter"] == [{"field": "day", "op": "within_last", "value": "13w"}]
