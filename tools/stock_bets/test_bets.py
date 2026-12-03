@@ -159,6 +159,26 @@ def test_settle_scores_from_bars_and_is_idempotent():
     assert again["settled"] == [] and row["version"] == version
 
 
+def test_provisional_settle_is_rewritten_from_final_bar():
+    store = FakeStore()
+    bets.execute(ctx(store, at(FRI, 15, 30)), BET)
+
+    def late_bars(symbols, start, end):  # the official print differs from the live bar
+        out = fixed_bars()(symbols, start, end)
+        out["NVDA"][MON] = _bar(204, 206, 203, 210)
+        return out
+    first = bets.execute(ctx(store, at(MON, 16, 25)), {"action": "settle"})
+    assert first["settled"][0]["provisional"] is True
+    assert store.rows["bets"][0]["exit"] == 205.0
+    same = bets.execute(ctx(store, at(MON, 17, 0), bars=late_bars), {"action": "settle"})
+    assert same["settled"] == [] and store.rows["bets"][0]["exit"] == 205.0
+    final = bets.execute(ctx(store, at(MON, 22, 5), bars=late_bars), {"action": "settle"})
+    assert final["settled"][0]["rescored"] is True and final["settled"][0]["provisional"] is False
+    assert store.rows["bets"][0]["exit"] == 210.0
+    again = bets.execute(ctx(store, at(MON, 23, 0), bars=late_bars), {"action": "settle"})
+    assert again["settled"] == []
+
+
 def test_short_bracket_gap_and_missing_bar():
     store = FakeStore()
     bets.execute(ctx(store, at(FRI, 15, 30)),

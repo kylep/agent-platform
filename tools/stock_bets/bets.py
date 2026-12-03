@@ -34,6 +34,11 @@ CALLERS = {
 # A session's daily bar is read only this long after its close, so Yahoo's
 # bar is final rather than the live one.
 SETTLE_GRACE = timedelta(minutes=20)
+# Yahoo's bar 20 minutes after the close is a last trade, not the official
+# print (OPS-69). A bet scored before close + FINAL_GRACE is provisional and the
+# next `settle` after that point rewrites it from the final bar. Finality is
+# derived from `scored_at`, so the schema needs no new field.
+FINAL_GRACE = timedelta(hours=6)
 LESSON_MAX = 500
 SCOREBOARD_RECENT = 20
 FIELD = sorted(engine.SYMBOLS)
@@ -104,6 +109,20 @@ def _settle_ready(session: date, now: datetime) -> bool:
     local = engine.to_eastern(now)
     close = datetime.combine(session, engine.close_time(session))
     return local >= close + SETTLE_GRACE
+
+
+def _final_cutoff(session: date) -> datetime:
+    """Naive Eastern instant from which the session's daily bar is final."""
+    return datetime.combine(session, engine.close_time(session)) + FINAL_GRACE
+
+
+def _provisional(b: dict) -> bool:
+    """True for a scored bet whose exit bar was read before it was final."""
+    at = b.get("scored_at")
+    if b["status"] != "scored" or not at:
+        return False
+    stamped = engine.to_eastern(datetime.fromisoformat(at))
+    return stamped < _final_cutoff(date.fromisoformat(b["exit_session"]))
 
 
 def _bet_values(taken: engine.Bet, playbook: str, origin: str) -> dict:
@@ -196,10 +215,14 @@ def _fetch_for(ctx: Ctx, bets: list[dict]) -> dict:
 
 
 def settle(ctx: Ctx, args: dict) -> dict:
-    """Score every open bet whose exit session has closed. Idempotent."""
+    """Score every open bet whose exit session has closed, and re-score bets
+    scored before the exit bar was final. Idempotent."""
     bets = _all_bets(ctx)
     due = [b for b in bets if b["status"] == "open"
            and _settle_ready(date.fromisoformat(b["exit_session"]), ctx.now)]
+    redo = [b for b in bets if _provisional(b)
+            and engine.to_eastern(ctx.now) >= _final_cutoff(date.fromisoformat(b["exit_session"]))]
+    due += redo
     waiting = [{"session": b["session"], "exit_session": b["exit_session"]}
                for b in bets if b["status"] == "open" and b not in due]
     if not due:
@@ -217,6 +240,9 @@ def settle(ctx: Ctx, args: dict) -> dict:
         ctx.store.update("bets", b["id"], b["version"], stamp,
                          _rid("settle", b["session"], str(b["version"])))
         row = {"session": b["session"], "symbol": b["symbol"], "side": b["side"],
+               "provisional": engine.to_eastern(ctx.now)
+               < _final_cutoff(date.fromisoformat(b["exit_session"])),
+               "rescored": b in redo,
                **{k: scored[k] for k in ("entry", "exit", "exit_reason", "net_pct",
                                          "pnl_usd", "win", "direction_hit",
                                          "spy_net_pct")}}
