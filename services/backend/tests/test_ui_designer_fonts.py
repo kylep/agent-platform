@@ -167,10 +167,21 @@ def test_one_very_long_unbroken_word_breaks_in_linear_time():
     import time
     st = style(size=14)
     word = "x" * 4000
-    t0 = time.perf_counter()
+
+    def best(text):
+        runs = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            layout_text([(text, st)], 40)
+            runs.append(time.perf_counter() - t0)
+        return min(runs)
+
+    # Ratio, not absolute seconds, so CPU contention cannot fail it: 4x the
+    # input must take under 10x the time (linear ~4x, quadratic ~16x).
+    t_small, t_big = best("x" * 1000), best(word)
+    assert t_big < 5, f"{t_big:.2f}s"
+    assert t_big < 10 * max(t_small, 0.002), f"4000 chars {t_big:.2f}s vs 1000 {t_small:.2f}s"
     t = layout_text([(word, st)], 40)
-    dt = time.perf_counter() - t0
-    assert dt < 1.0, f"{dt:.2f}s"
     assert t.hard_broken and "".join(l.text for l in t.lines) == word
     assert sum(len(f.glyphs) for l in t.lines for f in l.frags) == 4000
     assert all(l.w <= 40 + 1e-6 for l in t.lines) and len(t.lines) > 100
