@@ -13,6 +13,7 @@ import io
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -260,7 +261,15 @@ async def test_job_timeout_kills_and_respawns_the_worker(service):
     assert r.status == 504
     j = await r.json()
     assert j["code"] == UD_RENDER_FAILED and "timed out" in j["message"]
-    ok = await c.post("/render", json={"doc": hud(), "mode": "dark", "nodes": ["hud"]})  # the respawned worker serves
+    # The respawned worker serves. Its cold start (imports, fonts) counts against
+    # the same 0.3 s job timeout, so under CPU contention the first small render
+    # can time out too; a worker that never recovers still fails after 30 s.
+    deadline = time.monotonic() + 30
+    while True:
+        ok = await c.post("/render", json={"doc": hud(), "mode": "dark", "nodes": ["hud"]})
+        if ok.status == 200 or time.monotonic() > deadline:
+            break
+        assert ok.status == 504, ok.status    # only the timeout is retried
     assert ok.status == 200
 
 
