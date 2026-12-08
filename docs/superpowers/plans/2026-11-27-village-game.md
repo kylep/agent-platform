@@ -904,7 +904,7 @@ You are the **orchestrator**. You do not write product code yourself. You dispat
   - **Quota override:** make `quota_override` numeric ({seven_day, five_hour}) for L9 test sessions.
   - **Capacity:** check that 3 planners plus reflections fit within `AP_GLOBAL_CONCURRENCY=8`.
   - **Tests:** an e2e test with three players.
-- [ ] **T6 Live check script, P2 deploy and live verification.**
+- [x] **T6 Live check script, P2 deploy and live verification.** (commits `8b79010` script, `9ebc058` live fixes; evidence under "Live verification")
   - **Script:** write `scripts/village_live_check.sh` (L1–L10 and L12, §12.5).
   - **Review:** run the P2 Codex review and fix the highs.
   - **Deploy:** run `scripts/village-deploy.sh`.
@@ -950,5 +950,29 @@ You are the **orchestrator**. You do not write product code yourself. You dispat
 5. **Scheduling:** `auto_schedule=true`, and the next noon session is scheduled.
 
 ## Live verification
+
+### P2: three players (2026-11-28 / 2026-12-08, pai, `kp-9ebc058`)
+
+Evidence files: `reports/village-live-2026-11-28-*` (gitignored, on Kyle's laptop).
+
+| Check | Session 1 `8f41b8f9` (kp-47f4540) | Session 2 `1a1cc190` (kp-9ebc058) |
+|---|---|---|
+| L1 deploy | PASS: Recreate, 1 advisory-lock holder | PASS |
+| L2 start | PASS: live in 6 s, players pai/kai/olu | PASS: live in 3 s |
+| L3 motion | FAIL 63% (Olu never ran) | PASS: 18/18 snapshot changes moved, moving within 55 s |
+| L4 planners | FAIL: 2 planners per persona at open, Olu starved by `concurrency: 3` | PASS: 1 each; think p50 2.5–2.7 s, p95 ≤ 3.2 s; 9/9 edits applied |
+| L5 look-back | Kai's rejected (codex runtime) | All 3 finals done (20 s–6.5 min); script waited too briefly (FAIL is the script's) |
+| L6 blocks | PASS 6/6 with a reason, 3 moved on in 10 s | PASS 6/6, 6 moved on |
+| L7 restart | resumed 7 s, no hash mismatch; not every planner waited | PASS: resumed 4 s, replayed 2, every planner waited |
+| L8 close | PASS (restart landed during close): tomorrow lists 3/3, Olu's change applied, 0 runs after 2 min | PASS: tomorrow 3/3, 0 runs |
+| L10 cost | 5h +18 pp, 7d +2 pp | 5h +26 pp, 7d +2 pp |
+| L12 privacy | PASS: 8 real note/knowledge texts, 0 hits across API + 425 KB SSE | SKIP: no private text written |
+
+Fixes from session 1 (`9ebc058`): one planner per persona (open/tick lock + adopt existing rows), planner `concurrency` 4 live, village runs always on claude.
+
+L9 gates (2026-12-08, via the MCP test-session route):
+- `{seven_day: 0.72}`, 60 min asked → live, trimmed to 30 min, "over 70% of this week's AI budget is used" (`d1778325`; ran with all three players for Kyle to watch).
+- `{seven_day: 0.86}` → `rest`, "Rest day: 86% of this week's AI budget is used." (`f0010e8f`).
+- `{five_hour: 0.86}` → `skipped`, "the 5-hour AI limit is nearly used" (`c316f441`).
 
 ## Handoff to Kyle
