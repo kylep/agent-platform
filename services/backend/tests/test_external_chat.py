@@ -165,17 +165,58 @@ async def test_partial_delivery_is_unknown_and_not_reclaimed(sf):
 
 
 @pytest.mark.asyncio
-async def test_refresh_cannot_resurrect_expired_run(sf):
+async def test_lapsed_lease_fences_discord_only_until_refresh(sf):
+    # OPS-62: a lapsed lease (connector stall, gateway drop) is not a
+    # permission reduction. Discord is refused until the next snapshot; the
+    # persona's generation, and so its live run, are untouched.
+    from agentplatform.authority import ensure_run_authority
     request_id = await queued(sf)
     async with sf() as s:
         account = await s.get(ChatIdentity, "discord-a")
         account.access_expires_at = utcnow() - timedelta(seconds=1)
         await s.commit()
     async with sf() as s:
+        run = await s.get(Run, "f" * 32)
+        assert await ensure_run_authority(s, run)
+        with pytest.raises(chat.ExternalChatError):
+            await chat.queue_send(s, agent="persona-a", run_id=run.id, identity_id="discord-a",
+                                  external_ref="123", text="during the gap")
+        assert (await s.get(ChatIdentity, "discord-a")).lease_invalidated is True
+        await s.commit()
+    async with sf() as s:
         await chat.snapshot(s, "discord-a", 0, 2, [{"external_ref": "123", "can_read": True, "can_history": True, "can_send": True}])
         row, ep = await chat.claim_delivery(s, "discord-a", request_id)
-        assert row.state == "denied" and ep is None
+        assert row.state == "claimed" and ep is not None
+        assert (await s.get(AgentDef, "persona-a")).authorization_generation == 0
+        await s.commit()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_takes_account_offline_without_revoking_runs(sf):
+    from agentplatform.authority import ensure_run_authority
+    await queued(sf)
+    async with sf() as s:
+        await chat.invalidate(s, await s.get(ChatIdentity, "discord-a"))
+        await s.commit()
+    async with sf() as s:
+        assert (await s.get(AgentDef, "persona-a")).authorization_generation == 0
+        assert await ensure_run_authority(s, await s.get(Run, "f" * 32))
+        with pytest.raises(chat.ExternalChatError):
+            await chat.owned_identity(s, "discord-a", "persona-a")
+
+
+@pytest.mark.asyncio
+async def test_permission_reduction_still_revokes_live_runs(sf):
+    from agentplatform.authority import ensure_run_authority
+    request_id = await queued(sf)
+    async with sf() as s:
+        await chat.snapshot(s, "discord-a", 0, 2, [{"external_ref": "123", "can_read": True, "can_history": True, "can_send": False}])
+        await s.commit()
+    async with sf() as s:
         assert (await s.get(AgentDef, "persona-a")).authorization_generation == 1
+        assert not await ensure_run_authority(s, await s.get(Run, "f" * 32))
+        row, ep = await chat.claim_delivery(s, "discord-a", request_id)
+        assert row.state == "denied" and ep is None
         await s.commit()
 
 

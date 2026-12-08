@@ -25,10 +25,12 @@ async def current_generation(session, agent):
         return None
     identities = (await session.execute(select(ChatIdentity).where(
         ChatIdentity.owner_agent == agent).with_for_update())).scalars().all()
+    # A lapsed lease takes the account offline (owned_identity refuses it) but
+    # is not a permission reduction, so the generation stays: a silent
+    # connector stall fences Discord, not the persona's whole run (OPS-62).
     for identity in identities:
         if (identity.access_expires_at is not None and expired(identity.access_expires_at)
                 and not identity.lease_invalidated):
-            row.authorization_generation = (row.authorization_generation or 0) + 1
             identity.lease_invalidated = True
     await session.flush()
     return row.authorization_generation or 0

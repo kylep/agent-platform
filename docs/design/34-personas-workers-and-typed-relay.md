@@ -424,6 +424,22 @@ messages. This deliberately bounded behavior avoids silently substituting live
 observation access for archive entitlement. Observer workers retain their
 explicit broad read grant. All snippets/counts/context/search use the same rule.
 
+**Amended 2026-12-08 (OPS-62): lease loss fences the account, not the run.**
+In production, every gateway drop/resume and every channel, role or thread
+event made the connector call `/disconnect`, and each call advanced the
+owner's generation. That cut off every live run of the persona: memory saves,
+tickets and Relay posts were refused, and the run still ended `succeeded`.
+This happened about 17 times a day across three bots. A disconnect or a silent
+lease lapse now only takes the account offline (`lease_invalidated`, expired
+`access_expires_at`). `owned_identity` and `endpoint_access` refuse every
+Discord action until a fresh snapshot arrives. The generation advances only on
+a real reduction: a snapshot that removes a permission or an endpoint,
+ownership moves and grant changes. A pending delivery queued before a lapse is
+sent after the refresh, once its exact endpoint and action are re-checked. The
+connector also refreshes on `on_resumed`, so a resumed session is not offline
+until the next 60-second scan. Runs refused for any remaining reason record
+`authority_lost_at`/`authority_lost_reason`.
+
 A successful send receipt itself upserts the accepted content and provider
 message ID into the canonical read-only mirror via the authenticated connector
 path. Gateway echoes are optional reconciliation, never required for visibility.

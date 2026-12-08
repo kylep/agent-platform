@@ -166,3 +166,14 @@ def test_a_reply_ping_reports_the_pinged_bot_without_a_written_mention(module):
     written = types.SimpleNamespace(content="<@100> and you", mentions=[pinged, types.SimpleNamespace(id=100, bot=True)])
     assert DiscordConnector._mentioned_bot_ids(written) == ["100", "99"]
     assert DiscordConnector._mentioned_bot_ids(types.SimpleNamespace(content="hi", mentions=[])) == []
+
+
+def test_resumed_gateway_reverifies_without_waiting_for_the_periodic_scan(module):
+    # discord.py fires no on_ready after a RESUME; on_disconnect already took
+    # the account offline, so it stays unusable until something refreshes it.
+    async def run():
+        c = module.DiscordConnector()
+        c.refresh = AsyncMock()
+        await c.on_resumed()
+        c.refresh.assert_awaited_once()
+    asyncio.run(run())

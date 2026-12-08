@@ -116,7 +116,7 @@ async def test_legacy_blob_never_becomes_resume_fallback(client, sf):
     assert response.json() == {"session_id": None, "blob_b64": None}
 
 
-async def test_silent_account_lease_expiry_fences_internal_session(client, sf):
+async def test_silent_account_lease_expiry_takes_account_offline_not_session(client, sf):
     from datetime import timedelta
     from agentplatform.db import AgentDef, ChatIdentity, utcnow
     run_id, _ = await _conv_run(sf)
@@ -126,10 +126,12 @@ async def test_silent_account_lease_expiry_fences_internal_session(client, sf):
                            owner_agent="hello-world", access_expires_at=utcnow() - timedelta(seconds=1),
                            lease_invalidated=False))
         await s.commit()
+    # OPS-62: a lapsed lease fences the account (owned_identity), not the
+    # persona's live run; only a permission reduction advances the generation.
     response = await client.get(f"/api/runs/{run_id}/session", headers=_auth(tok))
-    assert response.status_code in (401, 403)
+    assert response.status_code == 200
     async with sf() as s:
-        assert (await s.get(AgentDef, "hello-world")).authorization_generation == 1
+        assert (await s.get(AgentDef, "hello-world")).authorization_generation == 0
         assert (await s.get(ChatIdentity, "expired-account")).lease_invalidated is True
 
 

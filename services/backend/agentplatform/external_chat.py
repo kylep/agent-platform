@@ -148,10 +148,18 @@ async def can_read_channel(session, agent, channel_id):
     return False
 
 
-async def invalidate(session, account):
+async def invalidate(session, account, *, revoke_runs=False):
+    """Take the account offline until the connector's next snapshot.
+
+    That alone fences every Discord action (owned_identity refuses a lapsed
+    account; endpoint_access an unrefreshed endpoint). Only a real permission
+    reduction (`revoke_runs`) also advances the owner's generation and so
+    cuts off its live runs everywhere. A gateway drop/resume or a permission
+    event that removes nothing must not end memory, tickets and Relay too
+    (OPS-62)."""
     from agentplatform.authority import authority_lock
     await authority_lock(session)
-    if not account.lease_invalidated:
+    if revoke_runs:
         owner = await session.get(AgentDef, account.owner_agent) if account.owner_agent else None
         if owner:
             owner.authorization_generation += 1
@@ -221,7 +229,7 @@ async def snapshot(session, identity_id, generation, sequence, endpoints, provid
             access.can_read = access.can_history = access.can_send = False
             access.expires_at = utcnow()
     if decreased:
-        await invalidate(session, account)
+        await invalidate(session, account, revoke_runs=True)
     account.permission_sequence = sequence
     account.access_expires_at = expiry
     account.lease_invalidated = False

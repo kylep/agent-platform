@@ -34,7 +34,7 @@ class DiscordConnector:
         self._verified_members = {}
         self._verified_channels = {}
         self._refresh_lock = asyncio.Lock()
-        for event in (self.on_ready, self.on_disconnect, self.on_message,
+        for event in (self.on_ready, self.on_resumed, self.on_disconnect, self.on_message,
                       self.on_guild_channel_update, self.on_guild_channel_delete,
                       self.on_guild_role_update, self.on_guild_role_delete,
                       self.on_thread_update, self.on_thread_delete,
@@ -168,6 +168,11 @@ class DiscordConnector:
 
     async def on_disconnect(self):
         await self._invalidate()
+
+    async def on_resumed(self):
+        # A resumed gateway session fires no on_ready; re-verify now rather
+        # than leaving the account offline until the next periodic scan.
+        await self.refresh()
 
     async def _permissions_changed(self):
         await self._invalidate()
