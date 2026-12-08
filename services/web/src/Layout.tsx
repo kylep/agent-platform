@@ -75,6 +75,8 @@ function PlatformLayout() {
       ? [e, { to: "/village", label: "Village", children: [
         { to: "/village/replay", label: "Replay" },
         { to: "/village/changes", label: "Changes" },
+        { to: "/village/glossary", label: "Glossary" },
+        { to: "/village/settings", label: "Settings" },
       ] }] : [e]
     ).map((e) => e.to !== "/settings" ? e : { ...e, children: e.children?.filter((c) =>
       isAdmin || !["/settings/users", "/settings/groups"].includes(c.to)) }),

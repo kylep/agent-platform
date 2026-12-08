@@ -39,6 +39,8 @@ import RapidChats from "./pages/RapidChats";
 import Village from "./pages/Village";
 import VillageReplay from "./pages/VillageReplay";
 import VillageChanges from "./pages/VillageChanges";
+import VillageSettings from "./pages/VillageSettings";
+import VillageGlossary from "./pages/VillageGlossary";
 import Skills from "./pages/Skills";
 import Profile from "./pages/Profile";
 import SettingsUsers from "./pages/SettingsUsers";
@@ -108,6 +110,8 @@ export default function App() {
             <Route path="/village/replay" element={<VillageReplay />} />
             <Route path="/village/replay/:ref" element={<VillageReplay />} />
             <Route path="/village/changes" element={<VillageChanges />} />
+            <Route path="/village/settings" element={<VillageSettings />} />
+            <Route path="/village/glossary" element={<VillageGlossary />} />
             <Route path="/secrets" element={<Secrets />} />
             <Route path="/settings/local-personas" element={<LocalPersonaSessions />} />
             <Route path="/settings" element={<Settings />} />

@@ -1,18 +1,18 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import MapCanvas, { type VCharacter } from "./MapCanvas";
+import { fixtureSnapshot, fixtureTerrain } from "./village.fixtures";
 
 const meta: Meta<typeof MapCanvas> = { title: "Village/MapCanvas", component: MapCanvas };
 export default meta;
 type Story = StoryObj<typeof MapCanvas>;
 
-const characters: VCharacter[] = [
-  { id: "pai", name: "Pai", face: "🦉", x: 20, y: 18, now: "carrying wood to the dock",
-    steps: [{ op: "walk", target: "dock" }, { op: "drop" }, { op: "pickup", target: "reeds" }] },
-  { id: "kai", name: "Kai", face: "🦊", x: 36, y: 22, blocked_reason: "no rope" },
-  { id: "olu", name: "Olu", face: "🐢", x: 30, y: 10, thinking: true },
-];
-const objects = [{ id: "o1", x: 24, y: 20 }, { id: "o2", x: 40, y: 14 }];
+const snap = fixtureSnapshot();
+const world = { map: snap.map, terrain: fixtureTerrain(), characters: snap.characters as VCharacter[],
+  residents: snap.residents as VCharacter[], objects: snap.objects, sources: snap.sources, places: snap.places };
 
-export const WholeVillage: Story = { args: { characters, objects, whole: true } };
-export const FollowingOne: Story = { args: { characters, objects, whole: false, follow: "pai" } };
-export const Empty: Story = { args: { characters: [], objects: [] } };
+export const WholeVillage: Story = { args: { ...world, view: { x: 32, y: 20, zoom: 1 } } };
+export const FollowingAProject: Story = { args: { ...world, view: { x: 31, y: 21, zoom: 1.8 }, follow: "pai" } };
+export const ZoomedOnAPiece: Story = { args: { ...world, view: { x: 30, y: 21, zoom: 3.6 }, zoomOn: "o-bench", follow: "pai" } };
+export const Speaking: Story = { args: { ...world, view: { x: 31, y: 18, zoom: 1.8 },
+  speech: { pai: "Kai, could you spare a rope? The bench is nearly done." } } };
+export const Empty: Story = { args: { characters: [], objects: [], terrain: fixtureTerrain() } };

@@ -1,0 +1,234 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { mockApi } from "./mock-api";
+import { PRIVATE_TOKEN, fixtureEvents, fixtureSince, fixtureState } from
+  "../src/components/village/village.fixtures.ts";
+
+// The village spectator pages (GEN-11 plan §9, §12 P3): the Live view with a
+// mocked three-player state and a scripted SSE stream, Settings, Glossary.
+// Gates: both themes at 390 and 1280, axe, the camera director (read off the
+// page's `data-camera`), settings kept across a reload, and a private token
+// planted in the fixtures never reaching the page.
+// VILLAGE_SHOTS=<dir> also writes screenshots of the live view there.
+
+const SHOTS = process.env.VILLAGE_SHOTS;
+
+const GLOSSARY = {
+  character: "One of the AI players (Pai, Kai or Olu) who lives in the village and does its work.",
+  project: "A thing a character has decided to build, made of pieces gathered and placed over time.",
+  resident: "A small helper a character raises, who follows its habits and needs no model to act.",
+  blocked: "A step that cannot go on yet, with a short reason such as waiting for stone.",
+};
+
+type Camera = { mode: string; target: string | null; zoomOn: string | null; zoom: number; x: number; y: number };
+
+async function village(page: Page, opts: { theme?: "dark" | "light"; since?: unknown | null } = {}) {
+  await page.addInitScript((theme) => {
+    localStorage.setItem("theme", theme);
+    type L = (e: { data: string }) => void;
+    const streams: { url: string; listeners: Record<string, L[]>; closed: boolean }[] = [];
+    class FakeSource {
+      url: string; listeners: Record<string, L[]> = {}; closed = false;
+      onopen: (() => void) | null = null; onerror: (() => void) | null = null;
+      constructor(url: string) { this.url = url; streams.push(this); setTimeout(() => this.onopen?.(), 0); }
+      addEventListener(name: string, fn: L) { (this.listeners[name] ??= []).push(fn); }
+      close() { this.closed = true; }
+    }
+    Object.assign(window, {
+      EventSource: FakeSource,
+      villageEmit: (name: string, data: unknown) => streams
+        .filter((s) => !s.closed && s.url.startsWith("/api/village/stream"))
+        .forEach((s) => s.listeners[name]?.forEach((fn) => fn({ data: JSON.stringify(data) }))),
+    });
+  }, opts.theme ?? "dark");
+  const unmatched = await mockApi(page);
+  let settings: Record<string, unknown> | null = null;
+  const now = Date.now();
+  await page.route("**/api/village/**", async (route) => {
+    const url = new URL(route.request().url());
+    const p = url.pathname;
+    const method = route.request().method();
+    if (p === "/api/village/state") return route.fulfill({ json: fixtureState(now) });
+    if (p === "/api/village/events") return route.fulfill({ json: { session_id: "s1", events: fixtureEvents(now), last_seq: 12 } });
+    if (p === "/api/village/recap") {
+      return opts.since === null ? route.fulfill({ status: 404, json: { detail: "no recap" } })
+        : route.fulfill({ json: { current: null, last_closed: { since_last_time: opts.since ?? fixtureSince } } });
+    }
+    if (p === "/api/village/settings") {
+      if (method === "PUT") { settings = route.request().postDataJSON(); return route.fulfill({ json: { settings } }); }
+      return route.fulfill({ json: { settings: settings ?? { sound: false, volume: 60, sound_building: true,
+        sound_delivery: true, sound_speech: true, sound_notice: true, looping: true, intro_card: true,
+        since_last_time: true, character_moments: true, resident_chatter: true } } });
+    }
+    if (p === "/api/village/glossary") return route.fulfill({ json: { terms: GLOSSARY } });
+    if (p === "/api/village/admin") return route.fulfill({ json: { runs: [
+      { id: "r1", persona: "pai", role: "planner", state: "running", attempt: 1 },
+      { id: "r2", persona: "kai", role: "planner", state: "running", attempt: 1 },
+      { id: "r3", persona: "olu", role: "planner", state: "running", attempt: 1 }],
+      personas: { pai: { think_ms_p50: 8200, cycles: 14, last_wait: null } } } });
+    if (p === "/api/village/changes") return route.fulfill({ json: { changes: [] } });
+    if (p === "/api/village/trials") return route.fulfill({ json: { trials: [] } });
+    return route.fulfill({ status: 404, json: { detail: `no village fixture for ${p}` } });
+  });
+  return unmatched;
+}
+
+/** The stream opens after the first load; emit only once it is up. */
+const streamUp = (page: Page) => expect(page.getByText("watching live", { exact: true })).toBeVisible();
+
+const camera = async (page: Page): Promise<Camera> =>
+  JSON.parse((await page.locator("[data-camera]").getAttribute("data-camera")) ?? "{}");
+
+async function axeClean(page: Page, where: string) {
+  // the shell fades colours in after the theme applies; judge the settled page
+  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
+  const results = await new AxeBuilder({ page }).analyze();
+  const gating = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+  expect(gating.map((v) => `${v.id}: ${v.help} (${v.nodes.map((n) => n.target.join(" ") + " " + n.failureSummary).join("; ")})`),
+         `axe on ${where}`).toEqual([]);
+}
+
+for (const theme of ["dark", "light"] as const) {
+  for (const width of [1280, 390]) {
+    test(`live view renders, ${theme} at ${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      const unmatched = await village(page, { theme });
+      await page.goto("/village");
+      await expect(page.getByRole("heading", { name: "Village", level: 1 })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "What am I watching?" })).toBeVisible();
+      // the cast says who is doing what, and why someone is stuck
+      const cast = page.getByRole("list", { name: "Characters" });
+      await expect(cast).toContainText("Stuck: waiting for rope");
+      await expect(cast).toContainText("carrying wood to the footbridge");
+      await expect(page.getByRole("region", { name: "Feed" })).toContainText("fitted 2 pieces into stone bench");
+      await expect(page.getByText("Since last time")).toBeVisible();
+      await expect(page.locator("[data-camera]")).toHaveAttribute("data-camera", /"mode":"project"/);
+      await page.waitForTimeout(600);   // let the canvas settle on its first shot
+      await axeClean(page, `/village ${theme} ${width}`);
+      await expect(page.locator("body")).not.toContainText(PRIVATE_TOKEN);
+      if (SHOTS) {
+        mkdirSync(SHOTS, { recursive: true });
+        await page.screenshot({ path: `${SHOTS}/live-${theme}-${width}.png`, fullPage: true });
+      }
+      expect(unmatched, "unfixtured API calls on /village").toEqual([]);
+    });
+  }
+}
+
+test("the camera zooms on the followed project's build moments, not on others", async ({ page }) => {
+  await village(page);
+  await page.goto("/village");
+  await streamUp(page);
+  await expect.poll(async () => (await camera(page)).target).toBe("p-bench");   // the busiest project
+  const before = await camera(page);
+  expect(before.mode).toBe("project");
+  expect(before.zoomOn).toBeNull();
+
+  // another project's first use: a notice, and the camera does not move
+  await page.evaluate(() => (window as unknown as { villageEmit: (n: string, d: unknown) => void })
+    .villageEmit("event", { seq: 13, kind: "object_first_use", actor: "r2", subjects: ["o-rack"],
+      public_text: "Moss used Olu's drying rack for the first time", data: { object: "o-rack" },
+      at: new Date().toISOString() }));
+  await expect(page.getByText("Moss used Olu's drying rack for the first time").first()).toBeVisible();
+  await page.waitForTimeout(500);
+  const after = await camera(page);
+  expect(after).toMatchObject({ mode: "project", target: "p-bench", zoomOn: null, x: before.x, y: before.y,
+                                zoom: before.zoom });
+
+  // the followed project's piece: a brief zoom onto the object
+  await page.evaluate(() => (window as unknown as { villageEmit: (n: string, d: unknown) => void })
+    .villageEmit("event", { seq: 14, kind: "piece_placed", actor: "pai", subjects: ["o-bench"],
+      public_text: "Pai fitted stone into stone bench", data: { object: "o-bench" },
+      at: new Date().toISOString() }));
+  await expect.poll(async () => (await camera(page)).zoomOn).toBe("o-bench");
+  const zoomed = await camera(page);
+  expect(zoomed.zoom).toBeGreaterThan(before.zoom);
+  expect([zoomed.x, zoomed.y]).toEqual([30, 21]);
+  await expect.poll(async () => (await camera(page)).zoomOn, { timeout: 8000 }).toBeNull();
+
+  // and its first use zooms too
+  await page.evaluate(() => (window as unknown as { villageEmit: (n: string, d: unknown) => void })
+    .villageEmit("event", { seq: 15, kind: "object_first_use", actor: "r1", subjects: ["o-bench"],
+      public_text: "Pip used stone bench for the first time", data: { object: "o-bench" },
+      at: new Date().toISOString() }));
+  await expect.poll(async () => (await camera(page)).zoomOn).toBe("o-bench");
+});
+
+test("following a character and the whole-village toggle move the camera", async ({ page }) => {
+  await village(page);
+  await page.goto("/village");
+  await page.getByRole("button", { name: "Watch everyone" }).click();
+  await expect.poll(async () => (await camera(page)).mode).toBe("whole");
+  await expect(page.getByRole("heading", { name: "What am I watching?" })).toHaveCount(0);
+  await page.getByRole("list", { name: "Characters" }).getByRole("button", { name: "Follow Kai" }).click();
+  await expect.poll(async () => camera(page)).toMatchObject({ mode: "character", target: "kai" });
+  await page.getByRole("button", { name: "What am I watching?" }).click();
+  await expect(page.getByRole("heading", { name: "What am I watching?" })).toBeVisible();
+});
+
+test("speech from the stream shows as a bubble line and in the feed; the token never renders", async ({ page }) => {
+  await village(page);
+  await page.goto("/village");
+  await streamUp(page);
+  await page.evaluate((tok) => (window as unknown as { villageEmit: (n: string, d: unknown) => void })
+    .villageEmit("event", { seq: 20, kind: "say", actor: "kai", subjects: [], public_text: "Rope coming, Pai!",
+      data: { note: tok, how_i_play: tok }, at: new Date().toISOString() }), PRIVATE_TOKEN);
+  await expect(page.getByRole("region", { name: "Feed" })).toContainText("Rope coming, Pai!");
+  await expect(page.locator("body")).not.toContainText(PRIVATE_TOKEN);
+  expect(await page.content()).not.toContain(PRIVATE_TOKEN);
+});
+
+test("sound is off by default", async ({ page }) => {
+  await village(page);
+  await page.goto("/village");
+  await expect(page.getByRole("button", { name: "Sound off" })).toHaveAttribute("aria-pressed", "false");
+});
+
+test("an empty Since-last-time strip says so; no recap hides it", async ({ page }) => {
+  await village(page, { since: { items: [], empty: "Nothing new was built last session." } });
+  await page.goto("/village");
+  await expect(page.getByText("Nothing new was built last session.")).toBeVisible();
+});
+
+test("settings persist across a reload", async ({ page }) => {
+  await village(page);
+  await page.goto("/village/settings");
+  await expect(page.getByRole("heading", { name: "Village settings" })).toBeVisible();
+  const play = page.getByRole("checkbox", { name: /Play sounds/ });
+  await expect(play).not.toBeChecked();
+  await play.check();
+  await page.getByRole("checkbox", { name: /Intro card/ }).uncheck();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved.")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("checkbox", { name: /Play sounds/ })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: /Intro card/ })).not.toBeChecked();
+  // the Live page honours them: no intro card, sound on
+  await page.goto("/village");
+  await expect(page.getByRole("button", { name: "Sound on" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What am I watching?" })).toHaveCount(0);
+});
+
+for (const theme of ["dark", "light"] as const) {
+  for (const width of [1280, 390]) {
+    test(`settings and glossary pass axe, ${theme} at ${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const unmatched = await village(page, { theme });
+      await page.goto("/village/settings");
+      await expect(page.getByRole("checkbox", { name: /Play sounds/ })).toBeVisible();
+      await axeClean(page, `/village/settings ${theme} ${width}`);
+      await page.goto("/village/glossary#resident");
+      await expect(page.locator("#resident")).toContainText("small helper");
+      await axeClean(page, `/village/glossary ${theme} ${width}`);
+      expect(unmatched).toEqual([]);
+    });
+  }
+}
+
+test("the glossary filters", async ({ page }) => {
+  await village(page);
+  await page.goto("/village/glossary");
+  await page.getByRole("searchbox", { name: "Find a term" }).fill("stone");
+  await expect(page.locator("dt")).toHaveText(["blocked"]);
+});

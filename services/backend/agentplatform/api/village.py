@@ -34,8 +34,8 @@ from agentplatform.api import relay as relay_api
 from agentplatform.api.auth import require_role, still_signed_in, stream_cookie
 from agentplatform.db import (AgentDef, VillageConfig, VillageEvent, VillagePlannerCycle,
                               VillagePromptChange, VillageRun, VillageSession, VillageSnapshot,
-                              utcnow)
-from agentplatform.village import contract, glue, recap, selfevo
+                              VillageViewerSettings, utcnow)
+from agentplatform.village import contract, glue, mapdata, recap, selfevo
 from agentplatform.village.clock import local_day
 
 router = APIRouter(tags=["village"])
@@ -59,6 +59,10 @@ PRIVATE_KEYS = frozenset({
     "claim", "witnesses",
 })
 MAX_PUBLIC_STEPS = 5
+# The fixed base map (one letter per tile, row by row) so the Live page can
+# draw the pond, woods and stream. Static and public: it never changes.
+TERRAIN = ["".join(mapdata.base_terrain(x, y) for x in range(contract.MAP_W))
+           for y in range(contract.MAP_H)]
 
 
 def _iso(value) -> str | None:
@@ -167,11 +171,11 @@ async def get_state(request: Request, session_id: str | None = None,
                                               "session_start_local", "session_tz")}
         if sess is None:
             return {"session": None, "snapshot": None, "last_seq": 0, "rules": public_rules,
-                    "now": _iso(utcnow())}
+                    "terrain": TERRAIN, "now": _iso(utcnow())}
         return {"session": session_out(sess),
                 "snapshot": _snapshot_out(await _latest_snapshot(s, sess.id)),
                 "last_seq": await _last_seq(s, sess.id), "rules": public_rules,
-                "now": _iso(utcnow())}
+                "terrain": TERRAIN, "now": _iso(utcnow())}
 
 
 @router.get("/api/village/events")
@@ -528,6 +532,51 @@ async def get_glossary(caller: str = Depends(ADMIN)):
     except ImportError:
         return {"terms": {}}
     return {"terms": dict(getattr(mod, "GLOSSARY", {}))}
+
+
+class ViewerSettings(BaseModel):
+    """The spectator's own page settings (§9 Settings), kept server side per
+    principal. Sound is off until the viewer turns it on."""
+    model_config = {"extra": "forbid"}
+    sound: bool = False
+    volume: int = Field(60, ge=0, le=100)
+    sound_building: bool = True
+    sound_delivery: bool = True
+    sound_speech: bool = True
+    sound_notice: bool = True
+    looping: bool = True
+    intro_card: bool = True
+    since_last_time: bool = True
+    character_moments: bool = True
+    resident_chatter: bool = True
+
+
+def _settings_out(raw: dict[str, Any] | None) -> dict[str, Any]:
+    known = {k: v for k, v in (raw or {}).items() if k in ViewerSettings.model_fields}
+    try:
+        return ViewerSettings(**known).model_dump()
+    except ValueError:
+        return ViewerSettings().model_dump()
+
+
+@router.get("/api/village/settings")
+async def get_settings(request: Request, caller: str = Depends(ADMIN)):
+    async with request.app.state.session_factory() as s:
+        row = await s.get(VillageViewerSettings, caller)
+        return {"settings": _settings_out(row.settings if row else None)}
+
+
+@router.put("/api/village/settings")
+async def put_settings(body: ViewerSettings, request: Request, caller: str = Depends(ADMIN)):
+    async with request.app.state.session_factory() as s:
+        row = await s.get(VillageViewerSettings, caller)
+        if row is None:
+            row = VillageViewerSettings(principal=caller)
+            s.add(row)
+        row.settings = body.model_dump()
+        row.updated_at = utcnow()
+        await s.commit()
+    return {"settings": body.model_dump()}
 
 
 def _positions(state: dict[str, Any]) -> list[dict[str, Any]]:
