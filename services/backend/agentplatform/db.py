@@ -1734,6 +1734,9 @@ class VillageSession(Base):
     end_reason: Mapped[str | None] = mapped_column(String(256), nullable=True)
     tick_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tick_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The day recap (village/recap.py), saved once the session is closed; a
+    # row closed before this column existed gets it on first read.
+    recap: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(_VG_TS, default=utcnow)
 
 

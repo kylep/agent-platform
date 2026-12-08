@@ -63,7 +63,9 @@ COMMAND_STATES = ("accepted", "applied", "refused")
 
 SESSION_KINDS = ("daily", "test")
 SESSION_STATES = ("scheduled", "live", "closing", "closed", "rest", "skipped")
-SNAPSHOT_KINDS = ("periodic", "open", "close")
+# `replay`: a thinned public frame the pruner keeps from an old periodic snapshot
+# (store.VillagePruner), so old days still replay; never loaded as world state.
+SNAPSHOT_KINDS = ("periodic", "open", "close", "replay")
 
 RUN_ROLES = ("planner", "reflection")
 VILLAGE_RUN_STATES = ("launching", "running", "done", "skipped", "failed", "cancelled")

@@ -25,7 +25,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from datetime import timedelta
+from datetime import date, timedelta
 
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -433,15 +433,33 @@ PAST_STATES = ("closed", "rest", "skipped")
 DAYS_PAGE = 60
 
 
-async def _replay_session(s, ref: str) -> VillageSession | None:
-    """`ref` is a session id, a day (YYYY-MM-DD: that day's daily session,
-    else its newest closed one) or `latest` (the newest closed session)."""
-    stmt = select(VillageSession).where(VillageSession.state == "closed")
+async def _latest_closed(s, include_test: bool) -> VillageSession | None:
+    """The newest closed session; daily ones win unless `include_test`, and a
+    test one stands in only when no daily session has closed yet."""
+    stmt = (select(VillageSession).where(VillageSession.state == "closed")
+            .order_by(VillageSession.created_at.desc()).limit(1))
+    if not include_test:
+        row = (await s.execute(stmt.where(VillageSession.kind == "daily"))).scalar_one_or_none()
+        if row is not None:
+            return row
+    return (await s.execute(stmt)).scalar_one_or_none()
+
+
+def _as_day(ref: str) -> str | None:
+    try:
+        return date.fromisoformat(ref).isoformat() if len(ref) == 10 else None
+    except ValueError:
+        return None
+
+
+async def _replay_session(s, ref: str, include_test: bool) -> VillageSession | None:
+    """`ref` is a session id, a day (YYYY-MM-DD: that day's closed daily
+    session, else its newest closed one) or `latest`."""
     if ref == "latest":
-        return (await s.execute(stmt.order_by(VillageSession.created_at.desc())
-                                .limit(1))).scalar_one_or_none()
-    if len(ref) == 10 and ref[4] == "-" and ref[7] == "-":
-        rows = (await s.execute(select(VillageSession).where(VillageSession.day == ref)
+        return await _latest_closed(s, include_test)
+    day = _as_day(ref)
+    if day is not None:
+        rows = (await s.execute(select(VillageSession).where(VillageSession.day == day)
                                 .order_by(VillageSession.created_at.desc()))).scalars().all()
         return (next((r for r in rows if r.kind == "daily" and r.state == "closed"), None)
                 or next((r for r in rows if r.state == "closed"), None)
@@ -450,22 +468,28 @@ async def _replay_session(s, ref: str) -> VillageSession | None:
 
 
 @router.get("/api/village/recap")
-async def get_recap(request: Request, caller: str = Depends(ADMIN)):
+async def get_recap(request: Request, include_test: bool = False, caller: str = Depends(ADMIN)):
     """Today so far (`current`: the live session, else the newest) and the
-    Since-last-time strip (`last_closed`). Built by code from public rows."""
+    Since-last-time strip (`last_closed`: the newest closed daily session, a
+    test one only if `include_test` or none other exists). Built by code from
+    public rows; a closed session's recap is the one saved at close."""
     async with request.app.state.session_factory() as s:
         cur = await _current_session(s)
-        last = (await s.execute(select(VillageSession).where(VillageSession.state == "closed")
-                                .order_by(VillageSession.created_at.desc()).limit(1))
-                ).scalar_one_or_none()
-        return {"current": await recap.recap_for(s, session_out(cur)) if cur else None,
-                "last_closed": await recap.recap_for(s, session_out(last)) if last else None}
+        last = await _latest_closed(s, include_test)
+        current = None
+        if cur is not None:
+            current = (await recap.stored_recap(s, cur, session_out(cur))
+                       if cur.state == "closed" else await recap.recap_for(s, session_out(cur)))
+        last_closed = await recap.stored_recap(s, last, session_out(last)) if last else None
+        await s.commit()          # a recap built on first read is kept
+    return {"current": current, "last_closed": last_closed}
 
 
 @router.get("/api/village/days")
 async def list_days(request: Request, limit: int = 14, caller: str = Depends(ADMIN)):
-    """Past sessions, newest first, each closed one with its recap. Rest and
-    skipped days are listed too, with their reason and no recap."""
+    """Past sessions, newest first, each closed one with the recap saved at
+    close (built and saved on first read for older rows). Rest and skipped
+    days are listed too, with their reason and no recap."""
     async with request.app.state.session_factory() as s:
         rows = (await s.execute(select(VillageSession)
                                 .where(VillageSession.state.in_(PAST_STATES))
@@ -475,18 +499,20 @@ async def list_days(request: Request, limit: int = 14, caller: str = Depends(ADM
         out = []
         for r in rows:
             sess = session_out(r)
-            out.append({"session": sess,
-                        "recap": await recap.recap_for(s, sess) if r.state == "closed" else None})
+            out.append({"session": sess, "recap": await recap.stored_recap(s, r, sess)})
+        await s.commit()
     return {"days": out}
 
 
 @router.get("/api/village/replay/{ref}")
-async def get_replay(ref: str, request: Request, caller: str = Depends(ADMIN)):
+async def get_replay(ref: str, request: Request, include_test: bool = False,
+                     caller: str = Depends(ADMIN)):
     """A closed session to scrub or play: frames from its snapshots, its
     public story events, the pauses (== Today so far), each character's
-    shared moment and the things to outline at the end."""
+    shared moment and the things to outline at the end. `latest` skips test
+    sessions unless `include_test` or none other exists."""
     async with request.app.state.session_factory() as s:
-        row = await _replay_session(s, ref)
+        row = await _replay_session(s, ref, include_test)
         if row is None:
             raise HTTPException(404, "no such session")
         if row.state != "closed":

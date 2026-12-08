@@ -81,7 +81,11 @@ export default function ReplayPlayer({ replay: r, autoPlay = false, initialTick,
       setTick(to);
       if (to >= stopAt) {
         setPlaying(false);
-        if (moment) setMoment(null);
+        if (moment) {             // back to the end, where every moment stays reachable
+          setMoment(null);
+          tickRef.current = end;
+          setTick(end);
+        }
         return;
       }
       raf = requestAnimationFrame(step);
@@ -99,6 +103,7 @@ export default function ReplayPlayer({ replay: r, autoPlay = false, initialTick,
     held.current = new Set(r.plan.pauses.filter((p) => p.tick <= to).map((p) => p.tick));
     holdUntil.current = 0;
     setHold(null); setMoment(null);
+    tickRef.current = to;
     setTick(to);
   };
   const playMoment = (m: Moment) => {
@@ -147,6 +152,12 @@ export default function ReplayPlayer({ replay: r, autoPlay = false, initialTick,
                  className="min-w-[10rem] flex-1 border-0 bg-transparent p-0 accent-accent" />
           <Button size="sm" variant="secondary" onClick={() => seek(end)}>Close</Button>
         </div>
+
+        {r.approximate &&
+          <p className="m-0 mt-2 text-xs text-subtle">
+            Motion is approximate: only one snapshot every {Math.round(r.max_gap_s / 60) || 1} min
+            survives for this day, so walks are drawn as straight lines between them.
+          </p>}
 
         <ul aria-label="Captions" aria-live="polite"
             className="m-0 mt-3 flex min-h-[6rem] list-none flex-col gap-1 p-0 text-sm">

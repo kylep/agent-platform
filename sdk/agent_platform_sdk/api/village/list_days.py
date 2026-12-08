@@ -65,8 +65,9 @@ def sync_detailed(
 ) -> Response[Any | HTTPValidationError]:
     """List Days
 
-     Past sessions, newest first, each closed one with its recap. Rest and
-    skipped days are listed too, with their reason and no recap.
+     Past sessions, newest first, each closed one with the recap saved at
+    close (built and saved on first read for older rows). Rest and skipped
+    days are listed too, with their reason and no recap.
 
     Args:
         limit (int | Unset):  Default: 14.
@@ -97,8 +98,9 @@ def sync(
 ) -> Any | HTTPValidationError | None:
     """List Days
 
-     Past sessions, newest first, each closed one with its recap. Rest and
-    skipped days are listed too, with their reason and no recap.
+     Past sessions, newest first, each closed one with the recap saved at
+    close (built and saved on first read for older rows). Rest and skipped
+    days are listed too, with their reason and no recap.
 
     Args:
         limit (int | Unset):  Default: 14.
@@ -124,8 +126,9 @@ async def asyncio_detailed(
 ) -> Response[Any | HTTPValidationError]:
     """List Days
 
-     Past sessions, newest first, each closed one with its recap. Rest and
-    skipped days are listed too, with their reason and no recap.
+     Past sessions, newest first, each closed one with the recap saved at
+    close (built and saved on first read for older rows). Rest and skipped
+    days are listed too, with their reason and no recap.
 
     Args:
         limit (int | Unset):  Default: 14.
@@ -154,8 +157,9 @@ async def asyncio(
 ) -> Any | HTTPValidationError | None:
     """List Days
 
-     Past sessions, newest first, each closed one with its recap. Rest and
-    skipped days are listed too, with their reason and no recap.
+     Past sessions, newest first, each closed one with the recap saved at
+    close (built and saved on first read for older rows). Rest and skipped
+    days are listed too, with their reason and no recap.
 
     Args:
         limit (int | Unset):  Default: 14.

@@ -13,7 +13,7 @@ function List({ title, items }: { title: string; items: { key: string; text: str
     <div>
       <h3 className="m-0 mb-1 text-xs font-semibold uppercase tracking-wide text-subtle">{title}</h3>
       <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm">
-        {items.map((i) => <li key={i.key}>{i.text}</li>)}
+        {items.map((i, n) => <li key={`${n}-${i.key}`}>{i.text}</li>)}
       </ul>
     </div>
   );
@@ -35,7 +35,7 @@ export default function RecapCard({ recap, onSeek }: {
         <div>
           <h3 className="m-0 mb-1 text-xs font-semibold uppercase tracking-wide text-subtle">Today so far</h3>
           <ol className="m-0 flex list-none flex-col gap-1 p-0">
-            {recap.today.map((t) => <li key={t.seq}>
+            {recap.today.map((t, n) => <li key={`${n}-${t.seq}`}>
               {onSeek
                 ? <Button variant="link" className="text-left" onClick={() => onSeek(t.tick)}>
                     <span aria-hidden="true">★ </span>{t.caption}

@@ -266,3 +266,126 @@ def _snap(tick, kind, state):
 
 def _mark(agent, tick, sentence, *, shared):
     return {"agent": agent, "tick": tick, "x": 3, "y": 4, "sentence": sentence, "shared": shared}
+
+
+# --- repair round 1 ---------------------------------------------------------------------
+
+async def test_live_since_last_time_uses_the_newest_snapshot(admin_client, sf):
+    before, after = _states(close_objs=[_obj("o1")])
+    async with sf() as s:
+        s.add(VillageSession(id="L", day="2026-12-04", kind="daily", state="live"))
+        s.add(VillageSnapshot(session_id="L", tick=0, state_hash="a", state=before, kind="open"))
+        s.add(VillageSnapshot(session_id="L", tick=400, state_hash="b", state=after,
+                              kind="periodic"))
+        s.add(VillageEvent(session_id="L", epoch="e", tick=300, kind="object_first_ready",
+                           actor="pai", public_text="the footbridge is ready", data={"object": "o1"}))
+        await s.commit()
+    cur = (await admin_client.get("/api/village/recap")).json()["current"]
+    assert [i["object"] for i in cur["since_last_time"]["items"]] == ["o1"]
+
+
+async def test_the_days_list_keeps_the_recap_it_builds(admin_client, sf):
+    await _seed(sf)
+    first = (await admin_client.get("/api/village/days")).json()["days"][1]["recap"]
+    async with sf() as s:
+        row = await s.get(VillageSession, "d1")
+        assert row.recap == first
+        row.recap = {**first, "headline": "kept"}
+        await s.commit()
+    again = (await admin_client.get("/api/village/days")).json()["days"][1]["recap"]
+    assert again["headline"] == "kept"
+
+
+async def test_save_recap_at_close_writes_the_column(sf):
+    await _seed(sf)
+    await R.save_recap(sf, "d1")
+    await R.save_recap(sf, "d3")              # still live: nothing saved
+    async with sf() as s:
+        assert (await s.get(VillageSession, "d1")).recap["today"][0]["caption"] == \
+            "the footbridge is ready"
+        assert (await s.get(VillageSession, "d3")).recap is None
+
+
+async def test_latest_skips_test_sessions_unless_asked(admin_client, sf):
+    await _seed(sf)
+    async with sf() as s:
+        s.add(VillageSession(id="t9", day="2026-12-05", kind="test", state="closed", length_min=8))
+        await s.commit()
+    assert (await admin_client.get("/api/village/replay/latest")).json()["session"]["id"] == "d1"
+    assert (await admin_client.get("/api/village/replay/latest?include_test=true")
+            ).json()["session"]["id"] == "t9"
+    rc = (await admin_client.get("/api/village/recap")).json()
+    assert rc["last_closed"]["session_id"] == "d1"
+    assert (await admin_client.get("/api/village/recap?include_test=true")
+            ).json()["last_closed"]["session_id"] == "t9"
+
+
+async def test_latest_falls_back_to_a_test_session(admin_client, sf):
+    async with sf() as s:
+        s.add(VillageSession(id="t1", day="2026-12-05", kind="test", state="closed", length_min=8))
+        await s.commit()
+    assert (await admin_client.get("/api/village/replay/latest")).json()["session"]["id"] == "t1"
+
+
+async def test_a_date_shaped_ref_that_is_not_a_date_is_not_found(admin_client, sf):
+    await _seed(sf)
+    assert (await admin_client.get("/api/village/replay/2026-13-45")).status_code == 404
+
+
+def test_highlight_lists_are_capped_but_counted():
+    events = [_ev(i, i, "invite", "pai", f"invite {i}") for i in range(30)]
+    h = R.highlights(events, [])
+    assert len(h["invitations"]) == R.HIGHLIGHT_MAX and h["counts"]["invitations"] == 30
+
+
+async def test_the_replay_keeps_the_start_and_thins_only_frequent_kinds(sf):
+    async with sf() as s:
+        s.add(VillageSession(id="b", day="2026-12-06", kind="daily", state="closed"))
+        s.add(VillageEvent(session_id="b", epoch="e", tick=0, kind="session_opened",
+                           public_text="the session began"))
+        for i in range(1, R.THIN_MAX * 3):
+            s.add(VillageEvent(session_id="b", epoch="e", tick=i, kind="say", actor="pai",
+                               public_text=f"line {i}"))
+        s.add(VillageEvent(session_id="b", epoch="e", tick=5000, kind="object_first_ready",
+                           actor="pai", public_text="done", data={"object": "o1"}))
+        await s.commit()
+        rows = await R.load_story(s, "b")
+    kinds = [r.kind for r in rows]
+    assert kinds[0] == "session_opened" and "object_first_ready" in kinds
+    assert R.THIN_MAX // 2 <= kinds.count("say") <= R.THIN_MAX
+
+
+def test_frames_far_apart_mark_the_motion_approximate():
+    before, after = _states()
+    far = R.build_replay(_session(), [], [_snap(0, "open", before), _snap(14400, "close", after)], [])
+    assert far["approximate"] is True and far["max_gap_s"] == 3600
+    near = R.build_replay(_session(), [], [_snap(t, "periodic", before) for t in range(0, 2400, 240)], [])
+    assert near["approximate"] is False
+
+
+async def test_old_closed_sessions_keep_one_replay_frame_a_minute(sf):
+    from datetime import timedelta
+    from agentplatform.village.store import VillagePruner
+    from .test_village_pruner import NOW
+    before, _ = _states()
+    old = NOW - timedelta(days=3)
+    async with sf() as s:
+        s.add(VillageSession(id="c", day="2026-11-24", kind="daily", state="closed"))
+        for t in range(0, 2400, 20):                  # every 5 s for 10 minutes
+            s.add(VillageSnapshot(session_id="c", tick=t, state_hash="h", kind="periodic",
+                                  state={**before, "tick": t}, created_at=old))
+            s.add(VillageSnapshot(session_id="x", tick=t, state_hash="h", kind="periodic",
+                                  state={}, created_at=old))     # no closed session: all go
+        s.add(VillageSnapshot(session_id="c", tick=9999, state_hash="h", kind="replay",
+                              state={"frame": {}}, created_at=NOW - timedelta(days=91)))
+        await s.commit()
+    out = await VillagePruner(sf, now=lambda: NOW).prune_once()
+    assert out["replay_frames"] == 10
+    async with sf() as s:
+        snaps = await R.load_snapshots(s, "c")
+        assert not await R.load_snapshots(s, "x")
+    assert [x["tick"] for x in snaps] == list(range(0, 2400, 240))
+    assert {x["kind"] for x in snaps} == {"replay"} and "actors" not in snaps[0]["state"]
+    rep = R.build_replay(_session(), [], snaps, [])
+    assert {c["id"] for c in rep["frames"][0]["characters"]} == {"pai", "kai"}
+    assert rep["approximate"] is False

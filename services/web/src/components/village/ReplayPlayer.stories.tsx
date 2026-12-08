@@ -73,7 +73,7 @@ const recap: Recap = {
 const replay: Replay = {
   session: { id: "s1", day: "2026-12-01", kind: "daily", state: "closed", length_min: 60,
              started_at: "2026-12-01T17:00:00Z", ended_at: "2026-12-01T18:00:00Z", end_reason: "time" },
-  recap, tick_start: 0, tick_end: END, map: { w: 64, h: 40 }, places: { dock: [41, 15], pond: [46, 15], square: [32, 20], woods: [10, 14], workshop: [38, 27], bridge_site: [30, 6] },
+  recap, tick_start: 0, tick_end: END, approximate: false, max_gap_s: 60, map: { w: 64, h: 40 }, places: { dock: [41, 15], pond: [46, 15], square: [32, 20], woods: [10, 14], workshop: [38, 27], bridge_site: [30, 6] },
   faces: { pai: "🦉", kai: "🦊", olu: "🐢" }, frames, events,
   moments: [{ agent: "olu", tick: 6100, x: 41, y: 15, sentence: "the pond was so still",
               from_tick: 6080, to_tick: 6120 },
@@ -89,6 +89,7 @@ const quietRecap: Recap = { ...recap, headline: "A quiet day in the village.", q
   highlights: { built: [], wishes: [], visits: [], invitations: [], moments: [], prompt_changes: [],
                 by_character: {} } };
 const quiet: Replay = { ...replay, recap: quietRecap, moments: [], new_objects: [],
+  approximate: true, max_gap_s: 3600,
   events: [events[0], ev(2, 900, "say", "kai", "Nice weather."), events[13]],
   frames: [frame(0, 0), frame(END, 0.1)],
   plan: { seconds: 15, pause_s: 2, ticks_per_s: END / 15, pauses: [] } };
@@ -106,6 +107,8 @@ export const EndedWithMoments: Story = { args: { initialTick: END } };
 export const PlayingAMoment: Story = { args: { initialMoment: "olu" } };
 export const QuietDay: Story = { args: { replay: quiet, initialTick: END } };
 export const Playing: Story = { args: { autoPlay: true } };
+export const OldDayApproximate: Story = { args: { initialTick: 6000,
+  replay: { ...replay, approximate: true, max_gap_s: 600 } } };
 
 const days: Day[] = [
   { session: { ...replay.session, id: "s3", day: "2026-12-03", state: "rest", length_min: 0,

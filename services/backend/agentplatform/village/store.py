@@ -35,6 +35,8 @@ SIZE_LOG_EVERY_S = 86400
 FAST_EVERY_TICKS = 5 * TICK_HZ
 FAST_UNTIL_TICKS = 5 * 60 * TICK_HZ
 SLOW_EVERY_TICKS = 60 * TICK_HZ
+# Old closed sessions keep one replay frame per minute (§2.1, U10).
+REPLAY_FRAME_EVERY_TICKS = 60 * TICK_HZ
 
 # Writer limits (§3): events are never dropped; past the cap we only log loudly.
 EVENT_BACKLOG_WARN = 10_000
@@ -377,16 +379,50 @@ class VillagePruner:
                 VillagePromptChange.mark_id.is_not(None)))))).all()
         return [(sid, t - CLIP_HALF_WINDOW_TICKS, t + CLIP_HALF_WINDOW_TICKS) for sid, t in marks]
 
+    async def _thin_periodic(self, s, now: datetime) -> tuple[int, int]:
+        """Periodic snapshots past 2 days: a closed session keeps one public
+        replay frame per minute (kind `replay`, ~5 KB instead of ~100 KB, for
+        the 90-day event window) so old days still replay with real motion;
+        the rest go. Replay frames past 90 days go too."""
+        from .recap import replay_frame
+        deleted = (await s.execute(delete(VillageSnapshot).where(
+            VillageSnapshot.kind == "replay",
+            VillageSnapshot.created_at < now - EVENT_COMMAND_KEEP))).rowcount or 0
+        rows = (await s.execute(select(VillageSnapshot.id, VillageSnapshot.session_id,
+                                       VillageSnapshot.tick).where(
+            VillageSnapshot.kind == "periodic",
+            VillageSnapshot.created_at < now - PERIODIC_SNAPSHOT_KEEP)
+            .order_by(VillageSnapshot.session_id, VillageSnapshot.tick))).all()
+        sids = {sid for _, sid, _ in rows}
+        closed = set((await s.execute(select(VillageSession.id).where(
+            VillageSession.id.in_(sids), VillageSession.state == "closed"))).scalars()) if sids else set()
+        last: dict[str, int] = dict((await s.execute(
+            select(VillageSnapshot.session_id, func.max(VillageSnapshot.tick))
+            .where(VillageSnapshot.kind == "replay", VillageSnapshot.session_id.in_(closed))
+            .group_by(VillageSnapshot.session_id))).all()) if closed else {}
+        keep, drop = [], []
+        for sid_row, sid, tick in rows:
+            if sid in closed and (sid not in last or tick - last[sid] >= REPLAY_FRAME_EVERY_TICKS):
+                keep.append(sid_row)
+                last[sid] = tick
+            else:
+                drop.append(sid_row)
+        for snap_id in keep:
+            row = await s.get(VillageSnapshot, snap_id)
+            row.state = {"frame": replay_frame(row.state or {}, row.tick)}
+            row.kind = "replay"
+        for i in range(0, len(drop), 500):
+            deleted += (await s.execute(delete(VillageSnapshot).where(
+                VillageSnapshot.id.in_(drop[i:i + 500])))).rowcount or 0
+        return deleted, len(keep)
+
     async def prune_once(self) -> dict[str, int]:
         if self._live is not None and await self._live():
             return {}
         now = self._now()
         out: dict[str, int] = {}
         async with self.sf() as s:
-            res = await s.execute(delete(VillageSnapshot).where(
-                VillageSnapshot.kind == "periodic",
-                VillageSnapshot.created_at < now - PERIODIC_SNAPSHOT_KEEP))
-            out["snapshots"] = res.rowcount or 0
+            out["snapshots"], out["replay_frames"] = await self._thin_periodic(s, now)
             cutoff = now - EVENT_COMMAND_KEEP
             keep = [and_(VillageEvent.session_id == sid, VillageEvent.tick >= lo,
                          VillageEvent.tick <= hi) for sid, lo, hi in await self._clip_windows(s)]

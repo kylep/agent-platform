@@ -281,11 +281,22 @@ class Engine:
         row = await self.store.update_session(row.id, state="closed", ended_at=self._now(),
                                               end_reason=row.end_reason or "time",
                                               tick_end=self.world.tick)
+        await self._save_recap(row.id)
         self.policy.reset(self.world.tick, snap.state_hash)
         self.pending_close = False
         self.bus.session(row.day, {"session_id": row.id, "day": row.day, "kind": row.kind,
                                    "state": "closed", "event": "closed", "end_reason": row.end_reason})
         self.session_id = self.session_row = None
+
+    async def _save_recap(self, session_id: str) -> None:
+        """Persist the day recap once `closed` is committed (every close-hook
+        event is in by then). Best effort: the days list builds a missing one."""
+        try:
+            await self.writer.flush()
+            from .recap import save_recap
+            await save_recap(self.store.sf, session_id)
+        except Exception:
+            log.exception("village: recap not saved at close; built on first read instead")
 
     # --- the tick (sync: never awaits the DB or the network) ----------------------
     def tick_once(self) -> list[Event]:

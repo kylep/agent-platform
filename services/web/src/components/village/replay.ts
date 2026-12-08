@@ -30,6 +30,7 @@ export type Highlights = {
   moments: { agent: string; sentence: string; tick: number }[];
   prompt_changes: { agent: string; state: string; kind: string | null; tick: number }[];
   by_character: Record<string, { built: number; placed: number; said: number }>;
+  counts?: Record<string, number>;
 };
 export type Recap = { session_id: string; day: string | null; kind: string | null;
   headline: string; quiet: boolean; today: TodayItem[];
@@ -39,6 +40,8 @@ export type RSession = { id: string; day: string; kind: string; state: string;
   end_reason: string | null };
 export type Replay = {
   session: RSession; recap: Recap; tick_start: number; tick_end: number;
+  /** Frames are far apart (old days keep one a minute, or only open/close). */
+  approximate: boolean; max_gap_s: number;
   map: { w?: number; h?: number } | null; places: Record<string, [number, number]> | null;
   faces: Record<string, string>; frames: RFrame[]; events: REvent[]; moments: Moment[];
   plan: { seconds: number; pause_s: number; ticks_per_s: number;

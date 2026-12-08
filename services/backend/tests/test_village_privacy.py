@@ -82,7 +82,10 @@ async def test_private_text_never_leaves_its_owner(sf, producer, seed_agent, adm
     eng.tick_once()
     await eng.close_session()
     async with sf() as s:
-        assert (await s.get(VillageSession, "inj")).state == "closed"
+        closed = await s.get(VillageSession, "inj")
+        assert closed.state == "closed"
+        assert closed.recap is not None           # saved at close (U10)
+        saved_recap = json.dumps(closed.recap)
         events = list((await s.execute(select(VillageEvent))).scalars())
     assert len(events) > 3
 
@@ -90,6 +93,7 @@ async def test_private_text_never_leaves_its_owner(sf, producer, seed_agent, adm
     public = [json.dumps({"text": e.public_text, "data": e.data, "subjects": e.subjects},
                          default=str) for e in events]
     public.append(json.dumps(producer.published, default=str))      # Kafka events + frames
+    public.append(saved_recap)
     for path in ("/api/village/state", "/api/village/events?session_id=inj",
                  "/api/village/sessions", "/api/village/admin", "/api/village/config",
                  "/api/village/recap", "/api/village/days", "/api/village/replay/inj",
