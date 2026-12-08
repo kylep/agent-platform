@@ -34,19 +34,29 @@ async def current_generation(session, agent):
     return row.authorization_generation or 0
 
 
-async def ensure_run_authority(session, run):
+async def run_authority_loss(session, run):
+    """Why `run` no longer holds its agent's authority, or None while it does.
+    The reason is recorded on a live run the first time it is refused
+    (OPS-62), so a run that still ends `succeeded` shows its writes stopped."""
     if run.local_persona_session_id:
         from agentplatform.local_persona import run_authorized
-        return await run_authorized(session, run)
+        return None if await run_authorized(session, run) else 'local_session'
     generation = await current_generation(session, run.agent)
-    if generation is None or generation != (run.authorization_generation or 0):
-        return False
+    if generation is None:
+        return 'agent_unavailable'
+    if generation != (run.authorization_generation or 0):
+        return 'generation_changed'
     if run.conversation_id:
         channel = await session.get(Conversation, run.conversation_id)
         if channel and channel.home == 'external':
             from agentplatform.external_chat import can_read_channel
-            return await can_read_channel(session, run.agent, channel.id)
-    return True
+            if not await can_read_channel(session, run.agent, channel.id):
+                return 'channel_access'
+    return None
+
+
+async def ensure_run_authority(session, run):
+    return await run_authority_loss(session, run) is None
 
 
 async def credential_secrets(session):
