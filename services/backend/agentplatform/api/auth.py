@@ -614,6 +614,12 @@ async def _current_run(request, run_id):
         if reason and run.state in ACTIVE_STATES and run.authority_lost_at is None:
             run.authority_lost_at = utcnow()
             run.authority_lost_reason = reason
+        if reason:
+            # The presented credential named this run; /api/whoami returns it
+            # with the 401, so the broker can attribute the refused tool call
+            # to the run instead of auditing it as anonymous (OPS-62 ask b).
+            request.state.refused_run = {"agent": run.agent, "run_id": run.id,
+                                         "reason": reason}
         # Persist silent lease revocations even when rejecting the credential.
         await session.commit()
         return reason is None
@@ -773,10 +779,16 @@ async def whoami(request: Request):
     run, and the mcp__platform__* tools that agent's definition declares. The
     broker enforces tool grants from this answer, so identity is derived from
     the token, never from anything the model says. Accepts every authenticated
-    role including `tools` (whose keys can reach nothing else)."""
+    role including `tools` (whose keys can reach nothing else).
+
+    A valid credential for a run that has since lost its authority still gets
+    401, with that run named in the detail. The holder already knows which run
+    it is; the broker records the refusal against it (OPS-62)."""
     ident = await authenticate(request)
     if ident is None:
-        raise HTTPException(401)
+        refused = getattr(request.state, "refused_run", None)
+        raise HTTPException(401, detail={"error": "run_authority_lost", **refused}
+                            if refused else None)
     name, role = ident
     agent = getattr(request.state, "api_key_agent", None)
     run_id = getattr(request.state, "api_key_run_id", None)

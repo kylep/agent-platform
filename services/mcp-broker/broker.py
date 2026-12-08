@@ -226,6 +226,7 @@ async def query_app(app: str, path: str, params: dict | None = None) -> str:
 import asyncio as _asyncio
 import base64 as _b64
 import codecs as _codecs
+import contextvars as _contextvars
 import functools as _functools
 import hashlib as _hashlib
 import inspect as _inspect
@@ -304,7 +305,7 @@ async def _publish_audit(agent: str, run_id: str, initiated_by: str, tool: str,
                         # are the artifacts' — the trail says how much, never
                         # what.
                         "files_bytes": files_bytes}}
-        if tool == 'memory' and agent:
+        if tool == 'memory' and agent and decision != 'deny:unauthenticated':
             # This is the only raw argument allowlist. Never include saved
             # contents, result text, arbitrary arguments or unauthenticated q.
             data = env['data']
@@ -332,6 +333,8 @@ async def _audit(agent: str, run_id: str, initiated_by: str, tool: str,
                  memory_result_count: int | None = None, memory_details: dict | None = None) -> None:
     """Fire-and-forget audit event; auditing must never break — or stall — a
     tool call. Every tool publishes through here, so the bound is here too."""
+    if not agent and not run_id and (refused := _REFUSED_RUN.get()):
+        agent, run_id = refused["agent"], refused["run_id"]
     try:
         await _asyncio.wait_for(
             _publish_audit(agent, run_id, initiated_by, tool, arguments, decision,
@@ -344,14 +347,32 @@ async def _audit(agent: str, run_id: str, initiated_by: str, tool: str,
 
 # --- custom tools (docs/design/12) -------------------------------------------
 
+# The run a refused credential belonged to, from the API's 401 (OPS-62 ask b).
+# Set by `_whoami` for the current call only; `_audit` uses it so a denial is
+# recorded against that run rather than as an anonymous caller.
+_REFUSED_RUN: _contextvars.ContextVar[dict | None] = _contextvars.ContextVar(
+    "refused_run", default=None)
+
+
 async def _whoami() -> dict | None:
     """Resolve the caller's identity headers to a verified identity (or None)."""
+    _REFUSED_RUN.set(None)
     headers = _caller_headers()
     if not headers.get("Authorization"):
         return None
     async with httpx.AsyncClient(base_url=_API, timeout=10) as c:
         r = await c.get("/api/whoami", headers=headers)
-    return r.json() if r.status_code == 200 else None
+    if r.status_code == 200:
+        return r.json()
+    if r.status_code == 401:
+        try:
+            detail = r.json().get("detail")
+        except Exception:
+            detail = None
+        if isinstance(detail, dict) and detail.get("run_id"):
+            _REFUSED_RUN.set({"agent": str(detail.get("agent") or ""),
+                              "run_id": str(detail["run_id"])})
+    return None
 
 
 async def _identity() -> dict:

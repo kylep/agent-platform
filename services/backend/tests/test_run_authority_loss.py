@@ -87,3 +87,20 @@ async def test_run_detail_shows_the_loss_after_the_run_succeeds(client, sf, seed
     assert detail["state"] == "succeeded"
     assert detail["authority_lost_reason"] == "generation_changed"
     assert detail["authority_lost_at"]
+
+
+async def test_whoami_401_names_the_refused_run(client, sf, seed_agent, agent_store):
+    # OPS-62 ask b: the broker attributes the refused tool call from this body.
+    run_id, headers = await _live_run(sf, seed_agent, agent_store)
+    await _bump_generation(sf, "lapsed")
+    response = await client.get("/api/whoami", headers=headers)
+    assert response.status_code == 401
+    assert response.json()["detail"] == {"error": "run_authority_lost", "agent": "lapsed",
+                                         "run_id": run_id, "reason": "generation_changed"}
+
+
+async def test_whoami_401_for_an_unknown_token_names_nothing(client):
+    client.cookies.clear()
+    response = await client.get("/api/whoami", headers={"Authorization": "Bearer ap_nope"})
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Unauthorized"

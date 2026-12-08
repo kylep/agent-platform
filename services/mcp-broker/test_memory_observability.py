@@ -6,6 +6,9 @@ import httpx
 import pytest
 from test_relay_tool import broker, caller  # noqa: F401
 
+# The autouse `caller` fixture stubs _whoami; the attribution tests need the real one.
+_REAL_WHOAMI = broker._whoami
+
 
 @pytest.mark.parametrize('mode,count', [('hybrid', 2), ('lexical', 0)])
 def test_memory_reads_record_query_and_hit_count_but_not_results(monkeypatch, mode, count):
@@ -82,3 +85,47 @@ def test_hybrid_read_without_action_applies_read_default(monkeypatch):
     tool=broker.CustomTool(name='memory',description='m',parameters={'type':'object'})
     asyncio.run(tool.run({'mode':'hybrid','q':'needle'}))
     assert calls == ['/api/memory-hybrid'] and 'deny:hybrid-read-only' not in audits
+
+
+def test_refused_run_credential_is_attributed_to_its_run(monkeypatch):
+    # OPS-62 ask b: the API names the run a lapsed credential belonged to in
+    # its 401; the denial is audited against that run, still without the query.
+    rows=[]
+    class Producer:
+        async def send_and_wait(self,topic,data,**kw):rows.append(json.loads(data)['data'])
+    monkeypatch.setattr(broker,'_KAFKA','test')
+    monkeypatch.setattr(broker,'_audit_producer',Producer())
+    monkeypatch.setattr(broker,'_whoami',_REAL_WHOAMI)
+    monkeypatch.setattr(broker,'_caller_headers',lambda:{'Authorization':'Bearer ap_lapsed'})
+    detail={'error':'run_authority_lost','agent':'kai','run_id':'r'*32,'reason':'generation_changed'}
+    class Client:
+        def __init__(self,**kw):pass
+        async def __aenter__(self):return self
+        async def __aexit__(self,*a):pass
+        async def get(self,*a,**kw):return httpx.Response(401,json={'detail':detail},request=httpx.Request('GET','http://api'))
+    monkeypatch.setattr(broker.httpx,'AsyncClient',Client)
+    tool=broker.CustomTool(name='memory',description='Memory attribution test',parameters={'type':'object'})
+    out=asyncio.run(tool.run({'action':'read','q':'LAPSED_QUERY'}))
+    assert 'unauthenticated' in str(out.content)
+    assert rows[-1]['agent']=='kai' and rows[-1]['run_id']=='r'*32
+    assert rows[-1]['decision']=='deny:unauthenticated'
+    assert 'LAPSED_QUERY' not in json.dumps(rows)
+
+
+def test_plain_401_stays_anonymous(monkeypatch):
+    rows=[]
+    class Producer:
+        async def send_and_wait(self,topic,data,**kw):rows.append(json.loads(data)['data'])
+    monkeypatch.setattr(broker,'_KAFKA','test')
+    monkeypatch.setattr(broker,'_audit_producer',Producer())
+    monkeypatch.setattr(broker,'_whoami',_REAL_WHOAMI)
+    monkeypatch.setattr(broker,'_caller_headers',lambda:{'Authorization':'Bearer ap_bogus'})
+    class Client:
+        def __init__(self,**kw):pass
+        async def __aenter__(self):return self
+        async def __aexit__(self,*a):pass
+        async def get(self,*a,**kw):return httpx.Response(401,json={'detail':'Unauthorized'},request=httpx.Request('GET','http://api'))
+    monkeypatch.setattr(broker.httpx,'AsyncClient',Client)
+    tool=broker.CustomTool(name='memory',description='Memory attribution test',parameters={'type':'object'})
+    asyncio.run(tool.run({'action':'read','q':'x'}))
+    assert rows[-1]['agent']=='' and rows[-1]['run_id'] is None

@@ -57,6 +57,10 @@ def sync_detailed(
     the token, never from anything the model says. Accepts every authenticated
     role including `tools` (whose keys can reach nothing else).
 
+    A valid credential for a run that has since lost its authority still gets
+    401, with that run named in the detail. The holder already knows which run
+    it is; the broker records the refusal against it (OPS-62).
+
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
@@ -87,6 +91,10 @@ def sync(
     the token, never from anything the model says. Accepts every authenticated
     role including `tools` (whose keys can reach nothing else).
 
+    A valid credential for a run that has since lost its authority still gets
+    401, with that run named in the detail. The holder already knows which run
+    it is; the broker records the refusal against it (OPS-62).
+
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
@@ -112,6 +120,10 @@ async def asyncio_detailed(
     broker enforces tool grants from this answer, so identity is derived from
     the token, never from anything the model says. Accepts every authenticated
     role including `tools` (whose keys can reach nothing else).
+
+    A valid credential for a run that has since lost its authority still gets
+    401, with that run named in the detail. The holder already knows which run
+    it is; the broker records the refusal against it (OPS-62).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -140,6 +152,10 @@ async def asyncio(
     broker enforces tool grants from this answer, so identity is derived from
     the token, never from anything the model says. Accepts every authenticated
     role including `tools` (whose keys can reach nothing else).
+
+    A valid credential for a run that has since lost its authority still gets
+    401, with that run named in the detail. The holder already knows which run
+    it is; the broker records the refusal against it (OPS-62).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
