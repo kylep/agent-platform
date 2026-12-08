@@ -235,6 +235,31 @@ def test_codex_dev_run_keeps_shell_and_patch_tool(tmp_path, monkeypatch, proxy):
     assert "features" not in config and "model_catalog_json" not in config
 
 
+@pytest.mark.parametrize("dev", [False, True])
+def test_codex_platform_server_lists_only_granted_tools(tmp_path, monkeypatch, dev):
+    """OPS-74: Codex has no --allowedTools; without enabled_tools it lists every
+    broker tool and stockmarket called quota_ok, which it is not granted."""
+    import tomllib
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AP_MCP_URL", "http://broker:8080/mcp")
+    monkeypatch.setenv("AP_API_TOKEN", "ap_test")
+    grant = ["mcp__platform__memory", "mcp__platform__tasks", "mcp__platform__stockmarket",
+             "WebSearch", "mcp__other__x", "mcp__platform__bad name", "mcp__platform__memory"]
+    config = tomllib.loads(runner._write_codex_config(dev, platform_tools=grant).read_text())
+    enabled = config["mcp_servers"]["platform"]["enabled_tools"]
+    assert enabled == ["memory", "tasks", "stockmarket"]
+    assert "quota_ok" not in enabled
+
+
+def test_codex_platform_server_with_no_grant_enables_nothing(tmp_path, monkeypatch):
+    import tomllib
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AP_MCP_URL", "http://broker:8080/mcp")
+    monkeypatch.setenv("AP_API_TOKEN", "ap_test")
+    config = tomllib.loads(runner._write_codex_config(False).read_text())
+    assert config["mcp_servers"]["platform"]["enabled_tools"] == []
+
+
 def test_codex_catalog_nulls_apply_patch_from_the_bundled_dump(tmp_path, monkeypatch):
     fake = tmp_path / "codex"
     fake.write_text('#!/bin/sh\n[ "$*" = "debug models --bundled" ] || exit 9\n'

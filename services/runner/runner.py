@@ -326,9 +326,32 @@ def _codex_catalog_without_patch(home: Path) -> Path:
     return path
 
 
+_PLATFORM_PREFIX = "mcp__platform__"
+
+
+def _codex_platform_tools(platform_tools) -> list[str]:
+    """The broker tool names a Codex run may see: the agent's own
+    `mcp__platform__*` grants, bare. Codex's twin of `--allowedTools`: without
+    it Codex lists every tool the broker serves, and a model reads, say,
+    quota_ok's "call it FIRST" and calls a tool it was never granted (OPS-74).
+    Anything that is not a plain platform tool name is dropped."""
+    out: list[str] = []
+    for t in platform_tools or []:
+        if not isinstance(t, str) or not t.startswith(_PLATFORM_PREFIX):
+            continue
+        name = t[len(_PLATFORM_PREFIX):]
+        if re.fullmatch(r"[A-Za-z0-9_]+", name) and name not in out:
+            out.append(name)
+    return out
+
+
 def _write_codex_config(dev: bool, instructions: str = "",
-                        playwright_state: Path | None = None) -> Path:
-    """Write the noninteractive policy and broker config used by Codex."""
+                        playwright_state: Path | None = None,
+                        platform_tools: list[str] | None = None) -> Path:
+    """Write the noninteractive policy and broker config used by Codex.
+
+    `platform_tools` is the agent's grant; the platform MCP server is limited
+    to exactly those tools (`enabled_tools`), an empty grant to none."""
     home = Path.home() / ".codex"
     home.mkdir(parents=True, exist_ok=True)
     proxy = os.environ.get("AP_CODEX_PROXY_URL", "").rstrip("/")
@@ -401,7 +424,8 @@ def _write_codex_config(dev: bool, instructions: str = "",
     if url and _identity_token():
         os.environ["AP_CODEX_MCP_BEARER"] = _identity_token()
         lines += ['', '[mcp_servers.platform]', f'url = {json.dumps(url)}',
-                  'bearer_token_env_var = "AP_CODEX_MCP_BEARER"']
+                  'bearer_token_env_var = "AP_CODEX_MCP_BEARER"',
+                  'enabled_tools = ' + json.dumps(_codex_platform_tools(platform_tools))]
         if os.environ.get("AP_RUN_TOKEN"):
             lines.append('http_headers = { "X-AP-Run-Token" = '
                          + json.dumps(os.environ["AP_RUN_TOKEN"]) + ' }')
@@ -999,7 +1023,8 @@ async def _run(producer, run_id: str, agent: str, prompt: str) -> int:
                 if not os.environ.get("AP_CODEX_PROXY_URL"):
                     codex_auth, codex_auth_hash = _install_codex_auth(run_id)
                 _write_codex_config(dev, definition.get("prompt") or "",
-                                    playwright_state)
+                                    playwright_state,
+                                    definition.get("platform_tools") or [])
             except Exception as e:
                 raise AgentUnavailable(f"codex credential unavailable: {e}")
             resume_sid = _restore_codex_thread(run_id) if user_message and allow_resume else None
