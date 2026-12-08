@@ -912,10 +912,10 @@ You are the **orchestrator**. You do not write product code yourself. You dispat
 
 ### Phase 3: spectator polish
 
-- [ ] **T7 Recap, replay, changes (U10) `[ui]`.**
+- [x] **T7 Recap, replay, changes (U10) `[ui]`.** (commits `e05c956`, `f95b4b2`)
   - **Files:** `village/recap.py`, the replay/days routes, `VillageReplay.tsx`, `VillageChanges.tsx`.
   - **Tests:** `test_village_recap.py`.
-- [ ] **T8 Live polish, settings, sound, glossary (U11) `[ui]`** *(parallel with T7)*.
+- [x] **T8 Live polish, settings, sound, glossary (U11) `[ui]`** *(parallel with T7)*. (commits `8eaac81`, `4705705`)
   - **Build:** the camera, the Since-last-time strip, the card, feed, sound and minimap, and the glossary and settings pages.
   - **Tests:** `services/web/tests/village.spec.ts` per §12 P3: both themes, widths 390 and 1280, axe, the camera's `data-camera` attribute, and the private-token fixture.
 - [ ] **T9 P3 deploy, final live session, noon scheduling.**
