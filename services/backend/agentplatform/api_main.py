@@ -5,6 +5,7 @@ from agentplatform.api.app import (artifacts_events_consumer_factory,
                                    create_app, kafka_consumer_factory,
                                    relay_feed_consumer_factory,
                                    tickets_feed_consumer_factory,
+                                   village_frames_consumer_factory,
                                    quota_events_consumer_factory,
                                    ui_designer_events_consumer_factory,
                                    wiki_events_consumer_factory,
@@ -40,6 +41,7 @@ def build_app():
         artifacts_feed_consumer_factory=artifacts_events_consumer_factory(settings),
         workbench_feed_consumer_factory=workbench_events_consumer_factory(settings),
         ui_designer_feed_consumer_factory=ui_designer_events_consumer_factory(settings),
+        village_frames_consumer_factory=village_frames_consumer_factory(settings),
     )
     app.state.sa_validator = _make_sa_validator()
     return app

@@ -32,6 +32,7 @@ from sqlalchemy import select
 
 from agentplatform.api import relay as relay_api
 from agentplatform.api.auth import require_role, still_signed_in, stream_cookie
+from agentplatform.events import TOPIC_VILLAGE_FRAMES, consume_forever
 from agentplatform.db import (AgentDef, VillageConfig, VillageEvent, VillagePlannerCycle,
                               VillagePromptChange, VillageRun, VillageSession, VillageSnapshot,
                               VillageViewerSettings, utcnow)
@@ -172,8 +173,13 @@ async def get_state(request: Request, session_id: str | None = None, terrain: bo
         if sess is None:
             return {"session": None, "snapshot": None, "last_seq": 0, "rules": public_rules,
                     "terrain": TERRAIN if terrain else None, "now": _iso(utcnow())}
+        snap = _snapshot_out(await _latest_snapshot(s, sess.id))
+        frames = _frames(request)
+        live = frames.get(sess.id) if frames else None
+        if snap is not None and live is not None and live["tick"] > snap["tick"]:
+            snap = {**snap, "frame_tick": live["tick"], "state": _overlay(snap["state"], live)}
         return {"session": session_out(sess),
-                "snapshot": _snapshot_out(await _latest_snapshot(s, sess.id)),
+                "snapshot": snap,
                 "last_seq": await _last_seq(s, sess.id), "rules": public_rules,
                 "terrain": TERRAIN if terrain else None, "now": _iso(utcnow())}
 
@@ -615,6 +621,85 @@ async def put_settings(body: ViewerSettingsPatch, request: Request,
     return {"settings": merged}
 
 
+# --- the live frame source ------------------------------------------------------
+# The engine publishes a public frame on `village.frames` every 2 Hz tick pair
+# (village/main.py → bus.frame). Snapshots are written only once a minute after
+# the first five, so the live map and the blocked/thinking signs follow these
+# frames; the snapshot is the fallback when no frame has arrived (Kafka down,
+# a pod just started). Frames pass the same allowlist + private-name scrub.
+
+FRAME_CHAR_KEYS = ("id", "x", "y", "now", "blocked_reason", "thinking", "steps")
+FRAME_STEP_KEYS = ("op", "target", "say", "state", "blocked_reason")
+FRAME_RESIDENT_KEYS = ("id", "x", "y", "owner")
+
+
+def public_frame(raw: dict[str, Any]) -> dict[str, Any]:
+    """Allowlist one engine frame for spectators."""
+    raw = _scrub(raw if isinstance(raw, dict) else {})
+    chars = []
+    for c in raw.get("characters") or []:
+        if not isinstance(c, dict) or "id" not in c:
+            continue
+        out = {k: c[k] for k in FRAME_CHAR_KEYS if k in c and k != "steps"}
+        if isinstance(c.get("steps"), list):
+            out["steps"] = [{k: s[k] for k in FRAME_STEP_KEYS if k in s}
+                            for s in c["steps"][:MAX_PUBLIC_STEPS] if isinstance(s, dict)]
+        chars.append(out)
+    residents = [{k: r[k] for k in FRAME_RESIDENT_KEYS if k in r}
+                 for r in raw.get("residents") or [] if isinstance(r, dict) and "id" in r]
+    return {"characters": chars, "residents": residents}
+
+
+class VillageFrames:
+    """The newest public frame per session, fed by a `village.frames`
+    consumer on the API's lifespan (a fresh group per pod, from `latest`:
+    a frame is only worth its newest value)."""
+
+    KEEP = 8      # sessions remembered; only the live one matters
+
+    def __init__(self):
+        self.latest: dict[str, dict[str, Any]] = {}
+
+    def put(self, session_id: str, tick: int, frame: dict[str, Any]) -> None:
+        cur = self.latest.get(session_id)
+        if cur is not None and cur["tick"] >= tick:
+            return
+        self.latest.pop(session_id, None)
+        self.latest[session_id] = {"tick": int(tick), **public_frame(frame)}
+        while len(self.latest) > self.KEEP:
+            self.latest.pop(next(iter(self.latest)))
+
+    def get(self, session_id: str) -> dict[str, Any] | None:
+        return self.latest.get(session_id)
+
+    async def run(self, consumer, producer=None) -> None:
+        await consume_forever(consumer, producer, self._on_message)
+
+    async def _on_message(self, msg, data: dict) -> None:
+        if msg.topic != TOPIC_VILLAGE_FRAMES or not isinstance(data, dict):
+            return
+        sid, tick = data.get("session_id"), data.get("tick")
+        if isinstance(sid, str) and isinstance(tick, int):
+            self.put(sid, tick, data)
+
+
+def _frames(request: Request) -> VillageFrames | None:
+    return getattr(request.app.state, "village_frames", None)
+
+
+def _overlay(state: dict[str, Any], frame: dict[str, Any]) -> dict[str, Any]:
+    """The snapshot's public state with a newer frame's live fields on top."""
+    by_id = {c["id"]: c for c in frame.get("characters") or []}
+    chars = state.get("characters")
+    items = ([{"id": k, **v} for k, v in chars.items()] if isinstance(chars, dict) else list(chars or []))
+    merged = [{**c, **by_id.pop(c.get("id"), {})} for c in items if isinstance(c, dict)]
+    merged += list(by_id.values())
+    res_by = {r["id"]: r for r in frame.get("residents") or []}
+    residents = [{**r, **res_by.get(r.get("id"), {})} for r in state.get("residents") or []
+                 if isinstance(r, dict)]
+    return {**state, "characters": merged, "residents": residents, "tick": frame["tick"]}
+
+
 def _positions(state: dict[str, Any]) -> list[dict[str, Any]]:
     chars = state.get("characters") or []
     items = ([{"id": k, **v} for k, v in chars.items() if isinstance(v, dict)]
@@ -627,10 +712,12 @@ def _positions(state: dict[str, Any]) -> list[dict[str, Any]]:
 async def stream(request: Request, session_id: str | None = None, after: int = 0,
                  caller: str = Depends(ADMIN)):
     """SSE: `event` frames (public narrative rows past the cursor), `frame`
-    frames (positions from the latest snapshot), `session` frames on a state
-    change, a heartbeat in between."""
+    frames every ~2 s (the engine's live `village.frames` when this pod has
+    one, else positions from the latest snapshot), `session` frames when the
+    session or its state changes, a heartbeat in between."""
     sf = request.app.state.session_factory
     cookie = stream_cookie(request)
+    frames = _frames(request)
 
     async def gen():
         cursor, last_tick, last_state, since_frame = after, None, None, FRAME_EVERY_S
@@ -650,18 +737,25 @@ async def stream(request: Request, session_id: str | None = None, after: int = 0
                         snap = await _latest_snapshot(s, sess.id)
                         since_frame = 0.0
             sent = False
-            if sess is not None and sess.state != last_state:
-                last_state = sess.state
+            if sess is not None and (sess.id, sess.state) != last_state:
+                if last_state is not None and last_state[0] != sess.id:
+                    last_tick = None             # a new session restarts the tick count
+                last_state = (sess.id, sess.state)
                 yield relay_api._frame("session", session_out(sess))
                 sent = True
             for r in rows:
                 cursor = r.seq
                 yield relay_api._frame("event", event_out(r))
                 sent = True
-            if snap is not None and snap.tick != last_tick:
+            live = frames.get(sess.id) if (frames and sess is not None and snap is not None) else None
+            if live is not None and (last_tick is None or live["tick"] > last_tick):
+                last_tick = live["tick"]
+                yield relay_api._frame("frame", {"session_id": sess.id, **live})
+                sent = True
+            elif snap is not None and (last_tick is None or snap.tick > last_tick):
                 last_tick = snap.tick
                 yield relay_api._frame("frame", {
-                    "tick": snap.tick,
+                    "session_id": sess.id, "tick": snap.tick,
                     "characters": _positions(_public_state(snap.state or {}))})
                 sent = True
             if not sent:

@@ -6,7 +6,7 @@ import { Button } from "@ap/ui/button";
 import { Chip, chipStatusVariant } from "@ap/ui/chip";
 import { useTitle } from "../lib/title";
 import MapCanvas, { faceOf, type VCharacter, type VObject, type VSource } from "../components/village/MapCanvas";
-import ChangesPanel, { TrialTags, type VChange, type VTrial } from "../components/village/ChangesPanel";
+import { TrialTags, type VTrial } from "../components/village/ChangesPanel";
 import Card, { Cast } from "../components/village/Card";
 import Feed, { isFeedKind, SPEECH_KINDS, type FeedEvent } from "../components/village/Feed";
 import MiniRender from "../components/village/MiniRender";
@@ -34,7 +34,9 @@ type State = { session: Session | null; last_seq: number; terrain?: string[];
   snapshot: { tick: number; state: Snap } | null };
 type Admin = { runs: { id: string; persona: string; role: string; state: string; attempt: number }[];
   personas: Record<string, { think_ms_p50: number | null; cycles: number; last_wait: string | null }> };
-type Frame = { characters: { id: string; x: number; y: number; now?: string }[] };
+type Frame = { session_id?: string; tick?: number;
+  characters: (Partial<VCharacter> & { id: string; x: number; y: number })[];
+  residents?: { id: string; x: number; y: number; owner?: string | null }[] };
 
 const STORY_MAX = 300;
 const SPEECH_MAX = 100;
@@ -44,6 +46,7 @@ const REFRESH_MS = 10_000;
 const REFRESH_DEBOUNCE_MS = 500;
 const RETRY_MIN_MS = 3_000;
 const RETRY_MAX_MS = 60_000;
+const ACTIVITY_MAX = 200;
 const REFRESH_KINDS = new Set(["project_started", "object_first_ready", "project_cancelled",
   "object_moved", "object_dismantled", "step_blocked", "step_unblocked", "goals_set",
   "queue_edited", "resident_created", "character_joined"]);
@@ -79,6 +82,16 @@ function nextPlans(cur: Record<string, Plan>, ev: FeedEvent): Record<string, Pla
   return { ...cur, [ev.actor]: { text: ev.public_text, seq: ev.seq, goals } };
 }
 
+/** Activity only for projects still being built, and never more than ACTIVITY_MAX. */
+function pruneActivity(act: Map<string, number>, w: CamWorld) {
+  const open = new Set(w.projects.filter((p) => !p.state || p.state === "building").map((p) => p.id));
+  if (w.projects.length) for (const id of [...act.keys()]) if (!open.has(id)) act.delete(id);
+  if (act.size > ACTIVITY_MAX) {
+    const oldest = [...act.entries()].sort((a, b) => a[1] - b[1]).slice(0, act.size - ACTIVITY_MAX);
+    for (const [id] of oldest) act.delete(id);
+  }
+}
+
 /** The page is visible (the stream, clocks, polling and sound pause while hidden). */
 function useVisible(): boolean {
   const [v, setV] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
@@ -100,7 +113,6 @@ export default function Village() {
   const [buffers, setBuffers] = useState<Buffers>({ story: [], speech: [], chatter: [] });
   const [planMap, setPlanMap] = useState<Record<string, Plan>>({});
   const [admin, setAdmin] = useState<Admin | null>(null);
-  const [changes, setChanges] = useState<VChange[] | null>(null);
   const [trials, setTrials] = useState<VTrial[]>([]);
   const [settings, setSettings] = useState<ViewerSettings>(DEFAULT_VIEWER_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -116,6 +128,8 @@ export default function Village() {
   const [loaded, setLoaded] = useState(false);
   const cursor = useRef(0);
   const activity = useRef(new Map<string, number>());
+  const sessionId = useRef<string | null>(null);
+  const recenter = useRef(false);        // a new session: re-pick the camera once its state lands
   const sound = useRef(new VillageSound(DEFAULT_VIEWER_SETTINGS));
 
   const world: CamWorld = useMemo(() => ({
@@ -130,10 +144,17 @@ export default function Village() {
   const refresh = useRef({ timer: 0, inflight: false, again: false, issued: 0, applied: 0 });
   const applyState = useCallback((st: State) => {
     setSession(st.session);
+    if (st.session) sessionId.current = st.session.id;
     if (st.terrain) setTerrain(st.terrain);
     const s = st.snapshot?.state ?? {};
     setSnap(s);
     setChars(asList(s.characters));
+    if (recenter.current) {
+      recenter.current = false;
+      const w: CamWorld = { w: s.map?.w ?? 64, h: s.map?.h ?? 40, characters: asList(s.characters),
+                            objects: s.objects ?? [], projects: s.projects ?? [] };
+      setCam(initialCamera(w, activity.current, Date.now()));
+    }
   }, []);
   const fetchState = useCallback(async (withTerrain: boolean): Promise<State | null> => {
     const r = refresh.current;
@@ -176,8 +197,6 @@ export default function Village() {
 
   const loadSide = useCallback(() => {
     api<Admin>("/api/village/admin").then(setAdmin).catch(() => {});
-    api<{ changes: VChange[] }>("/api/village/changes").then((r) => setChanges(r.changes))
-      .catch(() => setChanges([]));
     api<{ trials: VTrial[] }>("/api/village/trials").then((r) => setTrials(r.trials)).catch(() => {});
   }, []);
 
@@ -241,6 +260,26 @@ export default function Village() {
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
 
+  // A tab left open across sessions: yesterday's story, plans, speech and
+  // camera activity belong to yesterday.
+  const onSession = useCallback((s: Session) => {
+    const changed = sessionId.current !== null && s.id !== sessionId.current;
+    sessionId.current = s.id;
+    setSession(s);
+    if (!changed) return;
+    setBuffers({ story: [], speech: [], chatter: [] });
+    setPlanMap({});
+    setSpeech({});
+    activity.current.clear();
+    recenter.current = true;
+    requestRefresh();
+    type RecapOut = { since_last_time?: Strip } | null;
+    api<{ current: RecapOut; last_closed: RecapOut }>("/api/village/recap")
+      .then((r) => setSince(r.last_closed?.since_last_time ?? null)).catch(() => {});
+  }, [requestRefresh]);
+  const onSessionRef = useRef(onSession);
+  onSessionRef.current = onSession;
+
   // The stream: open while the page is visible and signed in; back off with
   // jitter on errors (3 s doubling to 60 s), stop for good on 401/403.
   useEffect(() => {
@@ -269,7 +308,7 @@ export default function Village() {
           retry = window.setTimeout(open, base * (0.5 + Math.random()));
         });
       };
-      es.addEventListener("session", (m) => setSession(JSON.parse((m as MessageEvent).data)));
+      es.addEventListener("session", (m) => onSessionRef.current(JSON.parse((m as MessageEvent).data)));
       es.addEventListener("event", (m) => {
         const ev = JSON.parse((m as MessageEvent).data) as FeedEvent;
         if (ev.seq <= cursor.current) return;
@@ -278,6 +317,11 @@ export default function Village() {
       });
       es.addEventListener("frame", (m) => {
         const fr = JSON.parse((m as MessageEvent).data) as Frame;
+        if (fr.session_id && sessionId.current && fr.session_id !== sessionId.current) return;
+        if (fr.residents) {
+          const res = new Map(fr.residents.map((r) => [r.id, r]));
+          setSnap((cur) => ({ ...cur, residents: (cur.residents ?? []).map((r) => ({ ...r, ...(res.get(r.id) ?? {}) })) }));
+        }
         setChars((cur) => {
           const byId = new Map(fr.characters.map((c) => [c.id, c]));
           const known = cur.map((c) => ({ ...c, ...(byId.get(c.id) ?? {}) }));
@@ -297,6 +341,7 @@ export default function Village() {
     if (!visible) return;
     const id = window.setInterval(() => {
       const now = Date.now();
+      pruneActivity(activity.current, worldRef.current);
       setCam((c) => (c ? cameraTick(c, worldRef.current, activity.current, now) : c));
       setSpeech((s) => {
         const left = Object.entries(s).filter(([, v]) => v.until > now);
@@ -320,11 +365,6 @@ export default function Village() {
     catch (e) { setError(apiErrorMessage(e, "That control is not available yet.")); }
   };
 
-  const undo = async (id: string) => {
-    try { await api(`/api/village/changes/${encodeURIComponent(id)}/undo`, { method: "POST" }); }
-    catch (e) { setError(apiErrorMessage(e, "Could not undo that change.")); }
-    loadSide();
-  };
 
   const toggleSound = async () => {
     const on = !settings.sound;
@@ -374,6 +414,8 @@ export default function Village() {
         {snap.weather?.raining && <Chip variant="warn">raining</Chip>}
         <span className="grow" />
         <nav aria-label="Village pages" className="flex gap-3 text-sm">
+          <Link to="/village/replay">Replay</Link>
+          <Link to="/village/changes">Changes</Link>
           <Link to="/village/glossary">Glossary</Link>
           <Link to="/village/settings">Settings</Link>
         </nav>
@@ -453,9 +495,6 @@ export default function Village() {
                 </ul>}
           </section>
         </aside>
-      </div>
-      <div className="mt-4">
-        <ChangesPanel changes={changes ?? []} loading={changes === null} onUndo={undo} />
       </div>
     </div>
   );

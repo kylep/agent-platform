@@ -35,10 +35,17 @@ export type ReplayPlayerProps = {
   initialHold?: string;
   /** Stories: start inside this character's moment. */
   initialMoment?: string;
+  /** The viewer's "Looping" setting: start over a few seconds after the end. */
+  loop?: boolean;
+  /** The viewer's "Character moments" setting: offer a moment from each character at the end. */
+  moments?: boolean;
 };
 
+const LOOP_PAUSE_MS = 3_000;
+const LOOP_PAUSE_MOMENTS_MS = 10_000;
+
 export default function ReplayPlayer({ replay: r, autoPlay = false, initialTick, initialMode = "minute",
-  initialHold, initialMoment }: ReplayPlayerProps) {
+  initialHold, initialMoment, loop = false, moments = true }: ReplayPlayerProps) {
   const start = r.tick_start, end = Math.max(r.tick_end, r.tick_start);
   const firstMoment = r.moments.find((m) => m.agent === initialMoment) ?? null;
   const [tick, setTick] = useState(firstMoment?.tick ?? initialTick ?? start);
@@ -113,6 +120,16 @@ export default function ReplayPlayer({ replay: r, autoPlay = false, initialTick,
     setPlaying(true);
   };
 
+  const showMoments = moments && !skipMoments && r.moments.length > 0;
+  useEffect(() => {
+    if (!loop || !ended) return;
+    const id = window.setTimeout(() => {
+      held.current.clear(); holdUntil.current = 0;
+      tickRef.current = start; setTick(start); setPlaying(true);
+    }, showMoments ? LOOP_PAUSE_MOMENTS_MS : LOOP_PAUSE_MS);
+    return () => window.clearTimeout(id);
+  }, [loop, ended, showMoments, start]);
+
   const outlined = ended || tick >= end ? r.new_objects : [];
   const following = moment?.agent ?? null;
 
@@ -177,7 +194,7 @@ export default function ReplayPlayer({ replay: r, autoPlay = false, initialTick,
             Drag the slider back to noon to see the village before.
           </p>}
 
-        {ended && !skipMoments && r.moments.length > 0 &&
+        {ended && showMoments &&
           <section aria-label="A moment from each character"
                    className="mt-3 rounded-lg border border-border bg-surface p-3">
             <div className="mb-2 flex items-center gap-2">

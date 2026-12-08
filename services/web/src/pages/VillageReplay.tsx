@@ -6,6 +6,7 @@ import { useTitle } from "../lib/title";
 import ReplayPlayer from "../components/village/ReplayPlayer";
 import { DaysList } from "../components/village/RecapCard";
 import type { Day, Replay } from "../components/village/replay";
+import { DEFAULT_VIEWER_SETTINGS, type ViewerSettings } from "./VillageSettings";
 
 // Replay (plan §9): "Today in one minute" for a closed session, plus the past
 // days list with each day's recap. `/village/replay` plays the newest closed
@@ -17,10 +18,13 @@ export default function VillageReplay() {
   const [replay, setReplay] = useState<Replay | null>(null);
   const [days, setDays] = useState<Day[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [settings, setSettings] = useState<ViewerSettings>(DEFAULT_VIEWER_SETTINGS);
   useTitle("Replay", replay?.session.day, "Village");
 
   useEffect(() => {
     api<{ days: Day[] }>("/api/village/days").then((r) => setDays(r.days)).catch(() => setDays([]));
+    api<{ settings: ViewerSettings }>("/api/village/settings")
+      .then((r) => setSettings({ ...DEFAULT_VIEWER_SETTINGS, ...r.settings })).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -50,7 +54,8 @@ export default function VillageReplay() {
         </div>
         <div className="order-1 min-w-0 xl:order-2">
           {replay
-            ? <ReplayPlayer key={replay.session.id} replay={replay} autoPlay />
+            ? <ReplayPlayer key={replay.session.id} replay={replay} autoPlay
+                            loop={settings.looping} moments={settings.character_moments} />
             : !error && <p className="text-sm text-muted">Loading the replay…</p>}
         </div>
       </div>

@@ -75,8 +75,9 @@ def sync_detailed(
     """Stream
 
      SSE: `event` frames (public narrative rows past the cursor), `frame`
-    frames (positions from the latest snapshot), `session` frames on a state
-    change, a heartbeat in between.
+    frames every ~2 s (the engine's live `village.frames` when this pod has
+    one, else positions from the latest snapshot), `session` frames when the
+    session or its state changes, a heartbeat in between.
 
     Args:
         session_id (None | str | Unset):
@@ -111,8 +112,9 @@ def sync(
     """Stream
 
      SSE: `event` frames (public narrative rows past the cursor), `frame`
-    frames (positions from the latest snapshot), `session` frames on a state
-    change, a heartbeat in between.
+    frames every ~2 s (the engine's live `village.frames` when this pod has
+    one, else positions from the latest snapshot), `session` frames when the
+    session or its state changes, a heartbeat in between.
 
     Args:
         session_id (None | str | Unset):
@@ -142,8 +144,9 @@ async def asyncio_detailed(
     """Stream
 
      SSE: `event` frames (public narrative rows past the cursor), `frame`
-    frames (positions from the latest snapshot), `session` frames on a state
-    change, a heartbeat in between.
+    frames every ~2 s (the engine's live `village.frames` when this pod has
+    one, else positions from the latest snapshot), `session` frames when the
+    session or its state changes, a heartbeat in between.
 
     Args:
         session_id (None | str | Unset):
@@ -176,8 +179,9 @@ async def asyncio(
     """Stream
 
      SSE: `event` frames (public narrative rows past the cursor), `frame`
-    frames (positions from the latest snapshot), `session` frames on a state
-    change, a heartbeat in between.
+    frames every ~2 s (the engine's live `village.frames` when this pod has
+    one, else positions from the latest snapshot), `session` frames when the
+    session or its state changes, a heartbeat in between.
 
     Args:
         session_id (None | str | Unset):

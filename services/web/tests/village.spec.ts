@@ -21,6 +21,21 @@ const GLOSSARY = {
   blocked: "A step that cannot go on yet, with a short reason such as waiting for stone.",
 };
 
+const RECAP = { session_id: "s0", day: "2026-12-07", kind: "daily", headline: "A quiet build.",
+  quiet: false, today: [], since_last_time: { items: [], empty: null },
+  highlights: { built: [], wishes: [], visits: [], invitations: [], moments: [], prompt_changes: [],
+                by_character: {} } };
+const REPLAY = {
+  session: { id: "s0", day: "2026-12-07", kind: "daily", state: "closed", length_min: 60,
+             started_at: null, ended_at: null, end_reason: null },
+  recap: RECAP, tick_start: 0, tick_end: 40, map: { w: 64, h: 40 }, places: null, faces: {},
+  frames: [0, 40].map((tick) => ({ tick, kind: tick ? "close" : "open", weather: null, objects: [], residents: [],
+    characters: [{ id: "pai", name: "Pai", x: 10 + tick / 4, y: 10, now: "walking" }] })),
+  events: [], moments: [{ agent: "pai", tick: 20, x: 15, y: 10, sentence: "The bench is done.",
+                          from_tick: 10, to_tick: 30 }],
+  plan: { seconds: 2, pause_s: 0, ticks_per_s: 20, pauses: [] }, new_objects: [],
+};
+
 type Camera = { mode: string; target: string | null; zoomOn: string | null; zoom: number; x: number; y: number };
 
 type Mock = { unmatched: string[]; puts: Record<string, unknown>[]; signOut: () => void };
@@ -77,6 +92,8 @@ async function village(page: Page, opts: { theme?: "dark" | "light"; since?: unk
       return route.fulfill({ json: { settings } });
     }
     if (p === "/api/village/glossary") return route.fulfill({ json: { terms: GLOSSARY } });
+    if (p === "/api/village/days") return route.fulfill({ json: { days: [] } });
+    if (p.startsWith("/api/village/replay/")) return route.fulfill({ json: REPLAY });
     if (p === "/api/village/admin") return route.fulfill({ json: { runs: [
       { id: "r1", persona: "pai", role: "planner", state: "running", attempt: 1 },
       { id: "r2", persona: "kai", role: "planner", state: "running", attempt: 1 },
@@ -323,4 +340,79 @@ test("the glossary filters", async ({ page }) => {
   await page.goto("/village/glossary");
   await page.getByRole("searchbox", { name: "Find a term" }).fill("stone");
   await expect(page.locator("dt")).toHaveText(["blocked"]);
+});
+
+test("the Live page links to Changes instead of embedding it", async ({ page }) => {
+  await village(page);
+  await page.goto("/village");
+  await expect(page.getByRole("navigation", { name: "Village pages" }).getByRole("link", { name: "Changes" }))
+    .toHaveAttribute("href", "/village/changes");
+  await expect(page.getByRole("heading", { name: "Changes" })).toHaveCount(0);
+});
+
+test("a live frame updates positions and the blocked sign without a snapshot", async ({ page }) => {
+  await village(page);
+  await page.goto("/village");
+  await streamUp(page);
+  await page.evaluate(() => (window as unknown as { villageEmit: (n: string, d: unknown) => void })
+    .villageEmit("frame", { session_id: "s1", tick: 4300, residents: [{ id: "r1", x: 35, y: 22 }],
+      characters: [{ id: "kai", x: 30, y: 7, now: "waiting at the stream", blocked_reason: "no clay",
+                     thinking: false, steps: [{ op: "place", target: "footbridge", state: "blocked" }] }] }));
+  const cast = page.getByRole("list", { name: "Characters" });
+  await expect(cast).toContainText("Stuck: no clay");
+  // a frame for another session is ignored
+  await page.evaluate(() => (window as unknown as { villageEmit: (n: string, d: unknown) => void })
+    .villageEmit("frame", { session_id: "other", tick: 9999,
+      characters: [{ id: "kai", x: 1, y: 1, blocked_reason: "from yesterday" }] }));
+  await page.waitForTimeout(300);
+  await expect(cast).not.toContainText("from yesterday");
+});
+
+test("a new session clears yesterday's story, plans and speech", async ({ page }) => {
+  await village(page);
+  await page.goto("/village");
+  await streamUp(page);
+  const feed = page.getByRole("region", { name: "Feed" });
+  await expect(feed).toContainText("Pai is blocked: waiting for rope");
+  await page.evaluate(() => (window as unknown as { villageEmit: (n: string, d: unknown) => void })
+    .villageEmit("session", { id: "s1", day: "2026-12-08", kind: "test", state: "live", length_min: 30,
+                              started_at: null, end_reason: null }));
+  await page.evaluate(() => (window as unknown as { villageEmit: (n: string, d: unknown) => void })
+    .villageEmit("session", { id: "s2", day: "2026-12-09", kind: "daily", state: "live", length_min: 60,
+                              started_at: null, end_reason: null }));
+  await expect(feed).not.toContainText("Pai is blocked: waiting for rope");
+  await expect(page.getByRole("list", { name: "Characters" }))
+    .not.toContainText("Finish the bench so everyone has a place to sit");
+});
+
+test("the replay honours the saved moments and looping settings", async ({ page }) => {
+  const mock = await village(page);
+  await page.goto("/village/settings");
+  await page.getByRole("checkbox", { name: /Character moments/ }).uncheck();
+  await page.getByRole("checkbox", { name: /Looping/ }).uncheck();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved.")).toBeVisible();
+  expect(mock.puts.at(-1)).toEqual({ looping: false, character_moments: false });
+  await page.goto("/village/replay");
+  await expect(page.getByRole("button", { name: "Play again" })).toBeVisible({ timeout: 8000 });
+  await expect(page.getByRole("region", { name: "A moment from each character" })).toHaveCount(0);
+  await page.waitForTimeout(4000);       // looping off: it stays at the end
+  await expect(page.getByRole("button", { name: "Play again" })).toBeVisible();
+});
+
+test("with looping on, the replay starts over after the end", async ({ page }) => {
+  await village(page);
+  await page.goto("/village/settings");
+  await page.getByRole("checkbox", { name: /Character moments/ }).uncheck();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved.")).toBeVisible();
+  await page.goto("/village/replay");
+  await expect(page.getByRole("button", { name: "Play again" })).toBeVisible({ timeout: 8000 });
+  await expect(page.getByRole("button", { name: "Pause" })).toBeVisible({ timeout: 6000 });
+});
+
+test("with moments on, the replay offers them at the end", async ({ page }) => {
+  await village(page);
+  await page.goto("/village/replay");
+  await expect(page.getByRole("region", { name: "A moment from each character" })).toBeVisible({ timeout: 8000 });
 });

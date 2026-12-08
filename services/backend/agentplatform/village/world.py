@@ -876,9 +876,23 @@ class World:
         self.emit("walk_to_square", None, [], "everyone is heading to the square")
 
     def frame(self) -> dict[str, Any]:
-        """The 2 Hz `village.frames` payload: positions and captions only (public)."""
-        return {"characters": [{"id": aid, "x": a["x"], "y": a["y"], "now": a["caption"]}
-                               for aid, a in sorted(self.actors.items())]}
+        """The 2 Hz `village.frames` payload, public only: each character's
+        position, caption, planner sign and open steps (the same fields the
+        spectator snapshot shows), and residents' positions. Never stored."""
+        chars, residents = [], []
+        for aid, a in sorted(self.actors.items()):
+            if a.get("kind") != "character":
+                residents.append({"id": aid, "x": a["x"], "y": a["y"], "owner": a.get("owner")})
+                continue
+            queue = [s for s in a.get("queue") or [] if s.get("state") not in ("done", "failed", "skipped")]
+            chars.append({
+                "id": aid, "x": a["x"], "y": a["y"], "now": a.get("caption") or "",
+                "blocked_reason": next((s.get("blocked_reason") for s in queue
+                                        if s.get("state") == "blocked"), None),
+                "thinking": a.get("planner") in ("thinking", "thinking_slowly"),
+                "steps": [{"op": s.get("op"), "target": s.get("target"), "say": s.get("say"),
+                           "state": s.get("state")} for s in queue[:5]]})
+        return {"characters": chars, "residents": residents}
 
     # --- invariants ---------------------------------------------------------------------------------
 
