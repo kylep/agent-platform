@@ -92,132 +92,6 @@ async def _call(method: str, path: str, params: dict | None = None, json: dict |
     return r.text or "ok"
 
 
-@mcp.tool
-async def discord(action: str = "identities", identity_id: str | None = None,
-                  external_ref: str | None = None, text: str | None = None,
-                  answer_to: str | None = None, request_id: str | None = None,
-                  limit: int = 30, batch_id: str | None = None) -> str:
-    """Use an owned Discord account. identities lists your accounts; endpoints
-    discovers readable exact channel IDs; read returns mirrored history; send
-    queues text and returns a durable receipt ID (not proof of delivery); receipt
-    checks its outcome. Specify identity_id and external_ref for read/send.
-    scan returns a bounded batch of unaddressed human guild-channel posts;
-    scan_ack accepts that batch_id only after triage. Neither scans DMs or
-    threads. A retry before ack returns the same batch.
-    answer_to is the triggering Relay message ID when answering that addressed
-    turn, preventing an extra automatic final reply. Account ownership supplies
-    authority; this Tool cannot send as a worker or another persona."""
-    if action == "identities":
-        return await _call("GET", "/api/external-chat/identities")
-    if action == "receipt":
-        if not request_id or not re.fullmatch(r"[a-f0-9]{32}", request_id):
-            return "error: receipt requires a valid request_id"
-        return await _call("GET", f"/api/external-chat/deliveries/{request_id}")
-    if not identity_id:
-        return "error: identity_id is required; discover your owned accounts first"
-    if action == "scan":
-        return await _call("GET", "/api/external-chat/scan", {"identity_id": identity_id})
-    if action == "scan_ack":
-        if not batch_id:
-            return "error: scan_ack requires the batch_id returned by scan"
-        return await _call("POST", "/api/external-chat/scan/ack", json={
-            "identity_id": identity_id, "batch_id": batch_id})
-    if action == "endpoints":
-        return await _call("GET", "/api/external-chat/endpoints", {"identity_id": identity_id})
-    if not external_ref:
-        return "error: an exact external_ref is required"
-    if action == "read":
-        return await _call("GET", "/api/external-chat/messages", {
-            "identity_id": identity_id, "external_ref": external_ref, "limit": limit})
-    if action == "send":
-        if not text:
-            return "error: text is required"
-        return await _call("POST", "/api/external-chat/send", json={
-            "identity_id": identity_id, "external_ref": external_ref,
-            "text": text, "answer_to": answer_to})
-    return "error: action must be identities|endpoints|read|scan|scan_ack|send|receipt"
-
-
-# --- runs (run-summarizer) ---------------------------------------------------
-# Consolidation convention (design/12): 1-2 tools per domain with an action/
-# scope discriminator, split read/write where grants should differ.
-@mcp.tool
-async def runs_read(action: str = "list", run_id: str | None = None,
-                    needs_summary: bool = False, limit: int = 10) -> str:
-    """Read run history (JSON). action='list' → recent runs (needs_summary=true
-    filters to runs still lacking a summary; limit caps the page);
-    action='get' → one run's full detail (requires run_id);
-    action='tags' → the run tags that already exist (reuse instead of inventing)."""
-    if action == "get":
-        if not run_id:
-            return "error: action='get' requires run_id"
-        return await _call("GET", f"/api/runs/{run_id}")
-    if action == "tags":
-        return await _call("GET", "/api/tags")
-    if action == "list":
-        return await _call("GET", "/api/runs",
-                           {"needs_summary": str(needs_summary).lower(), "limit": limit})
-    return "error: action must be one of list|get|tags"
-
-
-@mcp.tool
-async def runs_write(run_id: str, summary: str, tags: list[str] | None = None) -> str:
-    """Annotate a run: set its one-line summary and tags (the only run mutation)."""
-    return await _call("POST", f"/api/runs/{run_id}/annotate", json={"summary": summary, "tags": tags or []})
-
-
-# --- health/metrics (health-monitor) -----------------------------------------
-@mcp.tool
-async def metrics(scope: str = "overview", agent: str | None = None,
-                  run_id: str | None = None, limit: int = 100) -> str:
-    """Platform health metrics (JSON). scope='overview' → run volumes, success
-    rate, token spend; scope='agents' → per-agent metrics incl. failure_streak;
-    scope='kafka' → event-bus health (reachability, consumer lag, DLQ backlog);
-    scope='tools' → per-tool call/denial/error counts from the audit trail;
-    scope='memory' → bounded per-call queries and hit counts (own namespace;
-    admin may filter agent), optionally filtered by run_id. Counts measure
-    returned records, never relevance or successful use of evidence."""
-    if scope == 'memory':
-        return await _call('GET', '/api/metrics/memory',
-                           {k: v for k, v in {'agent': agent, 'run_id': run_id,
-                                             'limit': limit}.items() if v is not None})
-    if scope == "agents":
-        return await _call("GET", "/api/metrics/agents")
-    if scope == "kafka":
-        return await _call("GET", "/api/health/kafka")
-    if scope == "tools":
-        return await _call("GET", "/api/metrics/tools")
-    if scope == "overview":
-        return await _call("GET", "/api/metrics/overview")
-    return "error: scope must be one of overview|agents|kafka|tools|memory"
-
-
-@mcp.tool
-async def health_incident(incident_key: str, title: str = "", body: str = "",
-                          resolved: bool = False) -> str:
-    """Health worker only: upsert an OPS incident by stable key, or mark recovery.
-    Repeated observations update one ticket. Pai decides whether to notify the
-    human; this tool never sends an external alert. resolved=true needs no title.
-    Tool-denial recovery requires server-verified later matching successful calls
-    in succeeded runs. Expired counters alone are insufficient; a rejected
-    recovery must remain unresolved for review, without retrying this pass.
-    """
-    return await _call("POST", "/api/health/incidents", json={
-        "incident_key": incident_key, "title": title, "body": body, "resolved": resolved})
-
-
-# --- apps (news-librarian etc.) ----------------------------------------------
-@mcp.tool
-async def query_app(app: str, path: str, params: dict | None = None) -> str:
-    """Call a read-only API endpoint of an installed platform app (GET only,
-    through the platform's traversal-guarded proxy — mutations stay with the
-    app's own flows). `app` is the app's name from /apps, `path` the endpoint
-    within its API, `params` the query string. Ask an app for `path='help'`
-    to discover its endpoints. e.g. query_app(app='news', path='items',
-    params={'topic': 'ai-industry', 'day_from': '2026-08-01'})."""
-    return await _call("GET", f"/api/apps/{app}/query/{path}", params or {})
-
-
 # --- audit + rate limits (docs/design/13 E) ----------------------------------
 # The broker is the single chokepoint for custom-tool calls, so it carries the
 # audit log (published to Kafka — the recorder side writes the table; this
@@ -416,7 +290,7 @@ def _answer_size(out) -> int:
     return total
 
 
-def _metered(tool: str, grant: bool = False):
+def _metered(tool: str, grant: bool = False, action_arg: str = "action"):
     """Rate-limit and audit a core tool that the platform API alone authorizes.
 
     `relay` and `tickets` are granted to nearly every agent, and nothing
@@ -450,7 +324,7 @@ def _metered(tool: str, grant: bool = False):
             # `_audit` digests this, so a message body is covered by the record
             # without ever being in it.
             audited = {k: v for k, v in given.items() if v is not None}
-            action = str(audited.get("action") or "")
+            action = str(audited.get(action_arg) or "")
             ident = await _identity()
             agent = ident.get("agent") or ident.get("principal") or ""
             run_id = ident.get("run_id") or ""
@@ -505,6 +379,143 @@ def _metered(tool: str, grant: bool = False):
 # The executor enforces the manifest's own timeout; this hop only has to
 # outlast it, plus the executor's staging and file collection around the run.
 _EXECUTOR_TIMEOUT_MARGIN = 30
+
+# --- core tools metered since OPS-62 follow-up ----------------------------------
+# discord, runs, metrics, health_incident and query_app wrote no audit row
+# before 2026-12-08, so the security watch could not see them. They sit
+# below `_metered` because a decorator must exist when the def runs.
+
+@mcp.tool
+@_metered("discord")
+async def discord(action: str = "identities", identity_id: str | None = None,
+                  external_ref: str | None = None, text: str | None = None,
+                  answer_to: str | None = None, request_id: str | None = None,
+                  limit: int = 30, batch_id: str | None = None) -> str:
+    """Use an owned Discord account. identities lists your accounts; endpoints
+    discovers readable exact channel IDs; read returns mirrored history; send
+    queues text and returns a durable receipt ID (not proof of delivery); receipt
+    checks its outcome. Specify identity_id and external_ref for read/send.
+    scan returns a bounded batch of unaddressed human guild-channel posts;
+    scan_ack accepts that batch_id only after triage. Neither scans DMs or
+    threads. A retry before ack returns the same batch.
+    answer_to is the triggering Relay message ID when answering that addressed
+    turn, preventing an extra automatic final reply. Account ownership supplies
+    authority; this Tool cannot send as a worker or another persona."""
+    if action == "identities":
+        return await _call("GET", "/api/external-chat/identities")
+    if action == "receipt":
+        if not request_id or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+            return "error: receipt requires a valid request_id"
+        return await _call("GET", f"/api/external-chat/deliveries/{request_id}")
+    if not identity_id:
+        return "error: identity_id is required; discover your owned accounts first"
+    if action == "scan":
+        return await _call("GET", "/api/external-chat/scan", {"identity_id": identity_id})
+    if action == "scan_ack":
+        if not batch_id:
+            return "error: scan_ack requires the batch_id returned by scan"
+        return await _call("POST", "/api/external-chat/scan/ack", json={
+            "identity_id": identity_id, "batch_id": batch_id})
+    if action == "endpoints":
+        return await _call("GET", "/api/external-chat/endpoints", {"identity_id": identity_id})
+    if not external_ref:
+        return "error: an exact external_ref is required"
+    if action == "read":
+        return await _call("GET", "/api/external-chat/messages", {
+            "identity_id": identity_id, "external_ref": external_ref, "limit": limit})
+    if action == "send":
+        if not text:
+            return "error: text is required"
+        return await _call("POST", "/api/external-chat/send", json={
+            "identity_id": identity_id, "external_ref": external_ref,
+            "text": text, "answer_to": answer_to})
+    return "error: action must be identities|endpoints|read|scan|scan_ack|send|receipt"
+
+
+# --- runs (run-summarizer) ---------------------------------------------------
+# Consolidation convention (design/12): 1-2 tools per domain with an action/
+# scope discriminator, split read/write where grants should differ.
+@mcp.tool
+@_metered("runs_read")
+async def runs_read(action: str = "list", run_id: str | None = None,
+                    needs_summary: bool = False, limit: int = 10) -> str:
+    """Read run history (JSON). action='list' → recent runs (needs_summary=true
+    filters to runs still lacking a summary; limit caps the page);
+    action='get' → one run's full detail (requires run_id);
+    action='tags' → the run tags that already exist (reuse instead of inventing)."""
+    if action == "get":
+        if not run_id:
+            return "error: action='get' requires run_id"
+        return await _call("GET", f"/api/runs/{run_id}")
+    if action == "tags":
+        return await _call("GET", "/api/tags")
+    if action == "list":
+        return await _call("GET", "/api/runs",
+                           {"needs_summary": str(needs_summary).lower(), "limit": limit})
+    return "error: action must be one of list|get|tags"
+
+
+@mcp.tool
+@_metered("runs_write")
+async def runs_write(run_id: str, summary: str, tags: list[str] | None = None) -> str:
+    """Annotate a run: set its one-line summary and tags (the only run mutation)."""
+    return await _call("POST", f"/api/runs/{run_id}/annotate", json={"summary": summary, "tags": tags or []})
+
+
+# --- health/metrics (health-monitor) -----------------------------------------
+@mcp.tool
+@_metered("metrics", action_arg="scope")
+async def metrics(scope: str = "overview", agent: str | None = None,
+                  run_id: str | None = None, limit: int = 100) -> str:
+    """Platform health metrics (JSON). scope='overview' → run volumes, success
+    rate, token spend; scope='agents' → per-agent metrics incl. failure_streak;
+    scope='kafka' → event-bus health (reachability, consumer lag, DLQ backlog);
+    scope='tools' → per-tool call/denial/error counts from the audit trail;
+    scope='memory' → bounded per-call queries and hit counts (own namespace;
+    admin may filter agent), optionally filtered by run_id. Counts measure
+    returned records, never relevance or successful use of evidence."""
+    if scope == 'memory':
+        return await _call('GET', '/api/metrics/memory',
+                           {k: v for k, v in {'agent': agent, 'run_id': run_id,
+                                             'limit': limit}.items() if v is not None})
+    if scope == "agents":
+        return await _call("GET", "/api/metrics/agents")
+    if scope == "kafka":
+        return await _call("GET", "/api/health/kafka")
+    if scope == "tools":
+        return await _call("GET", "/api/metrics/tools")
+    if scope == "overview":
+        return await _call("GET", "/api/metrics/overview")
+    return "error: scope must be one of overview|agents|kafka|tools|memory"
+
+
+@mcp.tool
+@_metered("health_incident")
+async def health_incident(incident_key: str, title: str = "", body: str = "",
+                          resolved: bool = False) -> str:
+    """Health worker only: upsert an OPS incident by stable key, or mark recovery.
+    Repeated observations update one ticket. Pai decides whether to notify the
+    human; this tool never sends an external alert. resolved=true needs no title.
+    Tool-denial recovery requires server-verified later matching successful calls
+    in succeeded runs. Expired counters alone are insufficient; a rejected
+    recovery must remain unresolved for review, without retrying this pass.
+    """
+    return await _call("POST", "/api/health/incidents", json={
+        "incident_key": incident_key, "title": title, "body": body, "resolved": resolved})
+
+
+# --- apps (news-librarian etc.) ----------------------------------------------
+@mcp.tool
+@_metered("query_app", action_arg="app")
+async def query_app(app: str, path: str, params: dict | None = None) -> str:
+    """Call a read-only API endpoint of an installed platform app (GET only,
+    through the platform's traversal-guarded proxy — mutations stay with the
+    app's own flows). `app` is the app's name from /apps, `path` the endpoint
+    within its API, `params` the query string. Ask an app for `path='help'`
+    to discover its endpoints. e.g. query_app(app='news', path='items',
+    params={'topic': 'ai-industry', 'day_from': '2026-08-01'})."""
+    return await _call("GET", f"/api/apps/{app}/query/{path}", params or {})
+
 
 # --- files from artifacts (docs/design/25 "Broker") ---------------------------
 # A file reaches a custom tool as an ARTIFACT, never as base64 in a tool

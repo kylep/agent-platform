@@ -24,6 +24,7 @@ class ToolMetrics:
         denials (int):
         errors (int):
         tool (str):
+        recent_calls (list[ToolDenialSample] | Unset):
         recent_denials (list[ToolDenialSample] | Unset):
     """
 
@@ -32,6 +33,7 @@ class ToolMetrics:
     denials: int
     errors: int
     tool: str
+    recent_calls: list[ToolDenialSample] | Unset = UNSET
     recent_denials: list[ToolDenialSample] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -45,6 +47,13 @@ class ToolMetrics:
         errors = self.errors
 
         tool = self.tool
+
+        recent_calls: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.recent_calls, Unset):
+            recent_calls = []
+            for recent_calls_item_data in self.recent_calls:
+                recent_calls_item = recent_calls_item_data.to_dict()
+                recent_calls.append(recent_calls_item)
 
         recent_denials: list[dict[str, Any]] | Unset = UNSET
         if not isinstance(self.recent_denials, Unset):
@@ -64,6 +73,8 @@ class ToolMetrics:
                 "tool": tool,
             }
         )
+        if recent_calls is not UNSET:
+            field_dict["recent_calls"] = recent_calls
         if recent_denials is not UNSET:
             field_dict["recent_denials"] = recent_denials
 
@@ -84,6 +95,15 @@ class ToolMetrics:
 
         tool = d.pop("tool")
 
+        _recent_calls = d.pop("recent_calls", UNSET)
+        recent_calls: list[ToolDenialSample] | Unset = UNSET
+        if _recent_calls is not UNSET:
+            recent_calls = []
+            for recent_calls_item_data in _recent_calls:
+                recent_calls_item = ToolDenialSample.from_dict(recent_calls_item_data)
+
+                recent_calls.append(recent_calls_item)
+
         _recent_denials = d.pop("recent_denials", UNSET)
         recent_denials: list[ToolDenialSample] | Unset = UNSET
         if _recent_denials is not UNSET:
@@ -101,6 +121,7 @@ class ToolMetrics:
             denials=denials,
             errors=errors,
             tool=tool,
+            recent_calls=recent_calls,
             recent_denials=recent_denials,
         )
 

@@ -147,3 +147,28 @@ async def test_tool_metrics_attribute_bounded_denials_without_argument_data(admi
     assert "args_digest" not in response.text and "initiated_by" not in response.text
     short_window = {row["tool"]: row for row in (await admin_client.get("/api/metrics/tools?hours=1")).json()}
     assert short_window["apps"]["denials"] == 7
+
+
+async def test_definition_and_grant_tools_list_their_calls_with_caller_and_action(admin_client, sf):
+    # Pai's security watch could count agents_edit calls but not say who made
+    # them or whether they were reads or writes.
+    from agentplatform.db import ToolAudit
+    now = utcnow()
+    async with sf() as s:
+        s.add(ToolAudit(tool="agents_edit", agent="olu", run_id="run-w", action="update",
+                        decision="allow", args_digest="secret-digest", ts=now))
+        s.add(ToolAudit(tool="agents_edit", agent="olu", run_id="run-r", action="get",
+                        decision="allow", ts=now - timedelta(minutes=1)))
+        s.add(ToolAudit(tool="agent_self", agent="kai", run_id="run-s", action="schedule",
+                        decision="allow", ts=now))
+        s.add(ToolAudit(tool="memory", agent="pai", run_id="run-m", action="save",
+                        decision="allow", ts=now))
+        await s.commit()
+    response = await admin_client.get("/api/metrics/tools")
+    rows = {row["tool"]: row for row in response.json()}
+    edits = rows["agents_edit"]["recent_calls"]
+    assert [(c["agent"], c["run_id"], c["action"]) for c in edits] == [
+        ("olu", "run-w", "update"), ("olu", "run-r", "get")]
+    assert rows["agent_self"]["recent_calls"][0]["action"] == "schedule"
+    assert rows["memory"]["recent_calls"] == []
+    assert "secret-digest" not in response.text

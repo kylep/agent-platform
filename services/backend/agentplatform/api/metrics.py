@@ -242,14 +242,32 @@ async def tool_rows(session_factory, hours: int = 24) -> list[dict]:
                          ToolAudit.decision.like("deny%"))).subquery()
         samples = (await s.execute(select(ranked).where(ranked.c.rank <= 5)
                                   .order_by(ranked.c.ts.desc()))).all()
-    by_tool = defaultdict(list)
+        calls = (select(ToolAudit.tool, ToolAudit.ts, ToolAudit.agent,
+                        ToolAudit.run_id, ToolAudit.action, ToolAudit.decision,
+                        func.row_number().over(partition_by=ToolAudit.tool,
+                            order_by=ToolAudit.ts.desc()).label("rank"))
+                 .where(ToolAudit.ts >= cutoff,
+                        ToolAudit.tool.in_(CALLER_VISIBLE_TOOLS))).subquery()
+        call_samples = (await s.execute(select(calls).where(calls.c.rank <= 20)
+                                       .order_by(calls.c.ts.desc()))).all()
+    def sample_of(sample):
+        return {"ts": as_utc(sample.ts).isoformat() if sample.ts else None,
+                "agent": sample.agent, "run_id": sample.run_id,
+                "action": sample.action, "decision": sample.decision}
+    by_tool, calls_by_tool = defaultdict(list), defaultdict(list)
     for sample in samples:
-        by_tool[sample.tool].append({
-            "ts": as_utc(sample.ts).isoformat() if sample.ts else None,
-            "agent": sample.agent, "run_id": sample.run_id,
-            "action": sample.action, "decision": sample.decision})
+        by_tool[sample.tool].append(sample_of(sample))
+    for sample in call_samples:
+        calls_by_tool[sample.tool].append(sample_of(sample))
     return [{"tool": r.tool, "calls": int(r.calls or 0),
              "denials": int(r.denials or 0), "errors": int(r.errors or 0),
              "avg_latency_ms": round(float(r.avg_latency_ms or 0), 1),
-             "recent_denials": by_tool[r.tool]}
+             "recent_denials": by_tool[r.tool],
+             "recent_calls": calls_by_tool[r.tool]}
             for r in rows]
+
+
+# Tools that change what an agent is or may do. Their newest calls are listed
+# with caller and action, not just counted, so the security watch can say who
+# changed a definition (Pai's standing ask since 2026-11-24).
+CALLER_VISIBLE_TOOLS = ("agents_edit", "agents_grant", "agent_self")
