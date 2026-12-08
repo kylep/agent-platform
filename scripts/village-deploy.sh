@@ -25,9 +25,14 @@ ssh pai "sudo k3s ctr -n k8s.io images tag --force docker.io/library/agent-platf
 V=$(mktemp)
 trap 'rm -f "$V"' EXIT
 helm --kubeconfig "$K" -n agent-platform get values ap | tail -n +2 > "$V"
-helm --kubeconfig "$K" upgrade ap charts/agent-platform -n agent-platform -f "$V" \
+[ -n "$(ls charts/agent-platform/charts/*.tgz 2>/dev/null)" ] || { echo "HELM_DEPS_MISSING: copy charts/agent-platform/charts/*.tgz from the main checkout (gitignored)"; exit 1; }
+H=$(mktemp)
+if ! helm --kubeconfig "$K" upgrade ap charts/agent-platform -n agent-platform -f "$V" \
   --set images.backend.tag=$TAG --set images.web.tag=$TAG --set images.runnerDev.tag=$TAG \
-  --set village.enabled=true --set env.AP_GLOBAL_CONCURRENCY=8 2>&1 | grep -E 'REVISION|STATUS|Error' || true
+  --set village.enabled=true --set env.AP_GLOBAL_CONCURRENCY=8 > "$H" 2>&1; then
+  echo HELM_FAILED; grep -E '^Error' "$H"; rm -f "$H"; exit 1
+fi
+grep -E '^(REVISION|STATUS)' "$H"; rm -f "$H"
 for d in ap-api ap-dispatcher ap-recorder ap-web ap-village; do
   kubectl --kubeconfig "$K" -n agent-platform rollout status deploy/$d --timeout=300s 2>&1 | tail -1
 done
