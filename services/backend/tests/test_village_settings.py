@@ -17,10 +17,17 @@ async def test_settings_round_trip_and_are_kept(admin_client):
     r = await admin_client.put("/api/village/settings", json=want)
     assert r.status_code == 200 and r.json()["settings"] == want
     assert (await admin_client.get("/api/village/settings")).json()["settings"] == want
-    # a second write replaces, it does not merge into stale keys
-    again = {**want, "volume": 80}
-    await admin_client.put("/api/village/settings", json=again)
-    assert (await admin_client.get("/api/village/settings")).json()["settings"]["volume"] == 80
+    # a partial write changes only the keys it sends
+    r = await admin_client.put("/api/village/settings", json={"volume": 80})
+    assert r.status_code == 200 and r.json()["settings"] == {**want, "volume": 80}
+    assert (await admin_client.get("/api/village/settings")).json()["settings"] == {**want, "volume": 80}
+
+
+async def test_first_write_is_partial_over_defaults(admin_client):
+    r = await admin_client.put("/api/village/settings", json={"sound": True})
+    assert r.status_code == 200
+    body = r.json()["settings"]
+    assert body == {**village_api.ViewerSettings().model_dump(), "sound": True}
 
 
 async def test_bad_settings_are_refused(admin_client):
@@ -36,3 +43,5 @@ async def test_state_carries_the_static_terrain(admin_client):
     body = (await admin_client.get("/api/village/state")).json()
     assert len(body["terrain"]) == 40 and all(len(row) == 64 for row in body["terrain"])
     assert "P" in "".join(body["terrain"])   # the pond
+    light = (await admin_client.get("/api/village/state?terrain=false")).json()
+    assert light["terrain"] is None

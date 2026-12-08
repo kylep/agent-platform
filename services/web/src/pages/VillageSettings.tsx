@@ -8,7 +8,8 @@ import { useTitle } from "../lib/title";
 
 // Village settings (plan §9): kept server side per viewer
 // (GET/PUT /api/village/settings, `village_viewer_settings`). Sound is off
-// until the viewer turns it on.
+// until the viewer turns it on. Nothing can change until the saved settings
+// have loaded, and a save sends only the keys that changed (the server merges).
 
 export type ViewerSettings = {
   sound: boolean; volume: number;
@@ -57,11 +58,15 @@ export default function VillageSettings() {
     setS((cur) => (cur ? { ...cur, [k]: v } : cur));
   };
 
+  const ready = saved !== null;
+
   const save = async () => {
-    if (!s) return;
+    if (!s || !saved) return;
+    const changed = Object.fromEntries(
+      (Object.keys(s) as (keyof ViewerSettings)[]).filter((k) => s[k] !== saved[k]).map((k) => [k, s[k]]));
     try {
       const r = await api<{ settings: ViewerSettings }>("/api/village/settings",
-        { method: "PUT", body: JSON.stringify(s) });
+        { method: "PUT", body: JSON.stringify(changed) });
       setSaved(r.settings ?? s); setError(null); setNotice("Saved.");
     } catch (e) { setError(apiErrorMessage(e, "Could not save your settings.")); }
   };
@@ -70,7 +75,7 @@ export default function VillageSettings() {
 
   const row = (t: Toggle, disabled = false) => s && (
     <label key={t.key} className="village-setting">
-      <Input type="checkbox" className="village-check" checked={Boolean(s[t.key])} disabled={disabled}
+      <Input type="checkbox" className="village-check" checked={Boolean(s[t.key])} disabled={disabled || !ready}
              onChange={(e) => set(t.key, e.target.checked as never)} />
       <span><span className="font-medium">{t.label}</span>
         <span className="block text-xs text-muted">{t.hint}</span></span>
@@ -88,14 +93,14 @@ export default function VillageSettings() {
           <fieldset className="village-fieldset">
             <legend>Sound</legend>
             <label className="village-setting">
-              <Input type="checkbox" className="village-check" checked={s.sound}
+              <Input type="checkbox" className="village-check" checked={s.sound} disabled={!ready}
                      onChange={(e) => set("sound", e.target.checked)} />
               <span><span className="font-medium">Play sounds</span>
                 <span className="block text-xs text-muted">Off by default. Sounds are made in the browser; nothing is downloaded.</span></span>
             </label>
             <label className="village-setting">
               <span className="w-28 font-medium">Volume {s.volume}</span>
-              <Input type="range" min={0} max={100} step={5} value={s.volume} disabled={!s.sound}
+              <Input type="range" min={0} max={100} step={5} value={s.volume} disabled={!s.sound || !ready}
                      aria-label="Master volume" className="village-range"
                      onChange={(e) => set("volume", Number(e.target.value))} />
             </label>

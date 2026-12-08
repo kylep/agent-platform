@@ -470,7 +470,7 @@ from .user_out_kind import UserOutKind
 from .validate_in import ValidateIn
 from .validation_error import ValidationError
 from .validation_error_context import ValidationErrorContext
-from .viewer_settings import ViewerSettings
+from .viewer_settings_patch import ViewerSettingsPatch
 from .watch_round_view import WatchRoundView
 from .watch_turn_view import WatchTurnView
 from .webhook_entry_in import WebhookEntryIn
@@ -960,7 +960,7 @@ __all__ = (
     "ValidateIn",
     "ValidationError",
     "ValidationErrorContext",
-    "ViewerSettings",
+    "ViewerSettingsPatch",
     "WatchRoundView",
     "WatchTurnView",
     "WebhookEntryIn",

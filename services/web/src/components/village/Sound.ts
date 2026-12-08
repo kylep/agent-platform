@@ -70,6 +70,10 @@ export class VillageSound {
     }
   }
 
+  /** Hidden page: stop the audio clock; `resume` picks it back up. */
+  suspend(): void { if (this.ctx?.state === "running") void this.ctx.suspend(); }
+  resume(): void { if (this.ctx?.state === "suspended") void this.ctx.resume(); }
+
   close(): void { void this.ctx?.close(); this.ctx = null; }
 
   private tone(freq: number, at: number, dur: number, gain: number, type: OscillatorType, slideTo?: number) {

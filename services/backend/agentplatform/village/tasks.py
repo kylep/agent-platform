@@ -74,7 +74,7 @@ def _finish(w, a: dict, s: dict, state: str, reason: str | None = None):
     text = {"done": f"{a['name']} finished: {describe_step(s)}",
             "failed": f"{a['name']} gave up: {describe_step(s)} ({reason})",
             "skipped": f"{a['name']} skipped: {describe_step(s)}"}[state]
-    w.emit(kind, a["id"], [s["id"]], text, {"step": s["id"], "reason": reason})
+    w.emit(kind, a["id"], [s["id"]], text, {"step": s["id"], "reason": reason, "op": s.get("op")})
 
 
 def release(w, a: dict) -> None:

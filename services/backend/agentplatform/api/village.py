@@ -160,7 +160,7 @@ def _snapshot_out(snap: VillageSnapshot | None) -> dict[str, Any] | None:
 
 
 @router.get("/api/village/state")
-async def get_state(request: Request, session_id: str | None = None,
+async def get_state(request: Request, session_id: str | None = None, terrain: bool = True,
                     caller: str = Depends(ADMIN)):
     """What a late joiner needs first: the session, the latest snapshot, the
     newest event seq (the SSE cursor) and the public rules."""
@@ -171,11 +171,11 @@ async def get_state(request: Request, session_id: str | None = None,
                                               "session_start_local", "session_tz")}
         if sess is None:
             return {"session": None, "snapshot": None, "last_seq": 0, "rules": public_rules,
-                    "terrain": TERRAIN, "now": _iso(utcnow())}
+                    "terrain": TERRAIN if terrain else None, "now": _iso(utcnow())}
         return {"session": session_out(sess),
                 "snapshot": _snapshot_out(await _latest_snapshot(s, sess.id)),
                 "last_seq": await _last_seq(s, sess.id), "rules": public_rules,
-                "terrain": TERRAIN, "now": _iso(utcnow())}
+                "terrain": TERRAIN if terrain else None, "now": _iso(utcnow())}
 
 
 @router.get("/api/village/events")
@@ -566,17 +566,50 @@ async def get_settings(request: Request, caller: str = Depends(ADMIN)):
         return {"settings": _settings_out(row.settings if row else None)}
 
 
+class ViewerSettingsPatch(BaseModel):
+    """A partial update: only the keys sent change (§9 Settings)."""
+    model_config = {"extra": "forbid"}
+    sound: bool | None = None
+    volume: int | None = Field(None, ge=0, le=100)
+    sound_building: bool | None = None
+    sound_delivery: bool | None = None
+    sound_speech: bool | None = None
+    sound_notice: bool | None = None
+    looping: bool | None = None
+    intro_card: bool | None = None
+    since_last_time: bool | None = None
+    character_moments: bool | None = None
+    resident_chatter: bool | None = None
+
+
+def _insert_for(s):
+    if s.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    return insert
+
+
 @router.put("/api/village/settings")
-async def put_settings(body: ViewerSettings, request: Request, caller: str = Depends(ADMIN)):
+async def put_settings(body: ViewerSettingsPatch, request: Request,
+                       caller: str = Depends(ADMIN)):
+    """Merge the sent keys into this viewer's settings. The row is created
+    with an upsert and then locked, so two first writes (or two partial
+    writes) cannot collide or drop each other's keys."""
+    change = body.model_dump(exclude_none=True)
     async with request.app.state.session_factory() as s:
-        row = await s.get(VillageViewerSettings, caller)
-        if row is None:
-            row = VillageViewerSettings(principal=caller)
-            s.add(row)
-        row.settings = body.model_dump()
+        insert = _insert_for(s)
+        await s.execute(insert(VillageViewerSettings)
+                        .values(principal=caller, settings={}, updated_at=utcnow())
+                        .on_conflict_do_nothing(index_elements=["principal"]))
+        row = (await s.execute(select(VillageViewerSettings)
+                               .where(VillageViewerSettings.principal == caller)
+                               .with_for_update())).scalar_one()
+        merged = {**_settings_out(row.settings), **change}
+        row.settings = merged
         row.updated_at = utcnow()
         await s.commit()
-    return {"settings": body.model_dump()}
+    return {"settings": merged}
 
 
 def _positions(state: dict[str, Any]) -> list[dict[str, Any]]:

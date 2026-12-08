@@ -6,13 +6,13 @@ import httpx
 from ... import errors
 from ...client import AuthenticatedClient, Client
 from ...models.http_validation_error import HTTPValidationError
-from ...models.viewer_settings import ViewerSettings
+from ...models.viewer_settings_patch import ViewerSettingsPatch
 from ...types import Response
 
 
 def _get_kwargs(
     *,
-    body: ViewerSettings,
+    body: ViewerSettingsPatch,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
 
@@ -61,14 +61,16 @@ def _build_response(
 def sync_detailed(
     *,
     client: AuthenticatedClient | Client,
-    body: ViewerSettings,
+    body: ViewerSettingsPatch,
 ) -> Response[Any | HTTPValidationError]:
     """Put Settings
 
+     Merge the sent keys into this viewer's settings. The row is created
+    with an upsert and then locked, so two first writes (or two partial
+    writes) cannot collide or drop each other's keys.
+
     Args:
-        body (ViewerSettings): The spectator's own page settings (§9 Settings), kept server side
-            per
-            principal. Sound is off until the viewer turns it on.
+        body (ViewerSettingsPatch): A partial update: only the keys sent change (§9 Settings).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -92,14 +94,16 @@ def sync_detailed(
 def sync(
     *,
     client: AuthenticatedClient | Client,
-    body: ViewerSettings,
+    body: ViewerSettingsPatch,
 ) -> Any | HTTPValidationError | None:
     """Put Settings
 
+     Merge the sent keys into this viewer's settings. The row is created
+    with an upsert and then locked, so two first writes (or two partial
+    writes) cannot collide or drop each other's keys.
+
     Args:
-        body (ViewerSettings): The spectator's own page settings (§9 Settings), kept server side
-            per
-            principal. Sound is off until the viewer turns it on.
+        body (ViewerSettingsPatch): A partial update: only the keys sent change (§9 Settings).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -118,14 +122,16 @@ def sync(
 async def asyncio_detailed(
     *,
     client: AuthenticatedClient | Client,
-    body: ViewerSettings,
+    body: ViewerSettingsPatch,
 ) -> Response[Any | HTTPValidationError]:
     """Put Settings
 
+     Merge the sent keys into this viewer's settings. The row is created
+    with an upsert and then locked, so two first writes (or two partial
+    writes) cannot collide or drop each other's keys.
+
     Args:
-        body (ViewerSettings): The spectator's own page settings (§9 Settings), kept server side
-            per
-            principal. Sound is off until the viewer turns it on.
+        body (ViewerSettingsPatch): A partial update: only the keys sent change (§9 Settings).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -147,14 +153,16 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: AuthenticatedClient | Client,
-    body: ViewerSettings,
+    body: ViewerSettingsPatch,
 ) -> Any | HTTPValidationError | None:
     """Put Settings
 
+     Merge the sent keys into this viewer's settings. The row is created
+    with an upsert and then locked, so two first writes (or two partial
+    writes) cannot collide or drop each other's keys.
+
     Args:
-        body (ViewerSettings): The spectator's own page settings (§9 Settings), kept server side
-            per
-            principal. Sound is off until the viewer turns it on.
+        body (ViewerSettingsPatch): A partial update: only the keys sent change (§9 Settings).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

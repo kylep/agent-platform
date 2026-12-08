@@ -11,7 +11,11 @@
 //   that is moving.
 // - piece_placed / object_first_ready / object_first_use for the FOLLOWED
 //   project zoom in briefly on the object; the same events for any other
-//   project only raise a notice, the camera does not move.
+//   project only raise a notice, the camera does not move. At most one
+//   close-up starts per ZOOM_EVERY_MS; events during a close-up do not extend it.
+// - Only progress counts as a project's activity (pieces placed, build steps
+//   done, materials picked up or put down by its builder); being blocked,
+//   failing, talking or chatter do not, so a stuck project reads as stalled.
 // - Clicking a character follows it; "Whole village" shows everything; a
 //   minimap click looks at a spot.
 
@@ -37,6 +41,8 @@ export type CameraState = {
   x: number; y: number; zoom: number;
   /** a brief close-up on an object, until `zoomUntil` */
   zoomOn: string | null; zoomUntil: number;
+  /** when the last close-up started (rate limit) */
+  lastZoomAt: number;
   shotStart: number;
   caption: string;
   notice: string | null; noticeUntil: number;
@@ -45,6 +51,7 @@ export type CameraState = {
 export const MIN_SHOT_MS = 20_000;
 export const STALL_MS = 30_000;
 export const ZOOM_MS = 4_000;
+export const ZOOM_EVERY_MS = 15_000;
 export const NOTICE_MS = 6_000;
 export const FOLLOW_ZOOM = 1.8;
 export const CLOSE_ZOOM = 3.6;
@@ -67,16 +74,26 @@ export function eventObject(ev: CamEvent): string | null {
   return ev.subjects?.find((s) => typeof s === "string") ?? null;
 }
 
-/** Projects an event moves forward: named directly, through its object, or
- * because the actor owns a project that is being built. */
+/** Events that move a project forward through its object. */
+const OBJECT_PROGRESS = new Set(["piece_placed", "object_first_ready", "object_repaired"]);
+/** Builder work that moves the builder's project forward. */
+const BUILDER_PROGRESS = new Set(["pickup", "drop"]);
+/** step_done ops that are building work (village/contract.py STEP_OPS). */
+export const BUILD_STEP_OPS = new Set(["pickup", "carry_to", "drop", "place", "repair"]);
+
+/** Projects an event moves FORWARD. Only progress counts: blocked, failed,
+ * speech and chatter never do. */
 export function projectsTouched(ev: CamEvent, w: CamWorld): string[] {
   const out = new Set<string>();
-  const direct = ev.data?.project;
-  if (typeof direct === "string") out.add(direct);
-  const obj = eventObject(ev);
-  for (const p of w.projects) {
-    if (obj && p.object_id === obj) out.add(p.id);
-    if (ev.actor && p.owner === ev.actor && building(p)) out.add(p.id);
+  if (ev.kind === "project_started" && typeof ev.data?.project === "string") out.add(ev.data.project);
+  if (OBJECT_PROGRESS.has(ev.kind)) {
+    const obj = typeof ev.data?.object === "string" ? ev.data.object : null;
+    for (const p of w.projects) if (obj && p.object_id === obj) out.add(p.id);
+  }
+  const builderWork = BUILDER_PROGRESS.has(ev.kind)
+    || (ev.kind === "step_done" && !ev.data?.habit && BUILD_STEP_OPS.has(String(ev.data?.op ?? "")));
+  if (builderWork && ev.actor) {
+    for (const p of w.projects) if (p.owner === ev.actor && building(p)) out.add(p.id);
   }
   return [...out];
 }
@@ -109,7 +126,12 @@ export function busiestProject(w: CamWorld, activity: Map<string, number>,
 
 export function wholeVillage(w: CamWorld, now: number, caption = "Watching the whole village."): CameraState {
   return { mode: "whole", target: null, x: w.w / 2, y: w.h / 2, zoom: 1, zoomOn: null,
-           zoomUntil: 0, shotStart: now, caption, notice: null, noticeUntil: 0 };
+           zoomUntil: 0, lastZoomAt: -Infinity, shotStart: now, caption, notice: null, noticeUntil: 0 };
+}
+
+/** A new shot, carrying over the close-up rate limit from the one before. */
+export function keepLimit(prev: CameraState | null, next: CameraState): CameraState {
+  return prev ? { ...next, lastZoomAt: prev.lastZoomAt } : next;
 }
 
 export function followProject(w: CamWorld, p: CamProject, now: number, caption?: string): CameraState {
@@ -147,9 +169,13 @@ export function cameraOnEvent(cam: CameraState, ev: CamEvent, w: CamWorld, now: 
   const ours = (cam.mode === "project" && proj?.id === cam.target)
     || (cam.mode === "character" && ev.actor === cam.target);
   if (ours && obj) {
-    return { ...cam, zoomOn: obj.id, zoomUntil: now + ZOOM_MS, x: obj.x, y: obj.y, zoom: CLOSE_ZOOM };
+    // hold a running close-up as it is; start a new one at most every ZOOM_EVERY_MS
+    if (cam.zoomOn && now < cam.zoomUntil) return cam;
+    if (now - cam.lastZoomAt < ZOOM_EVERY_MS) return cam;
+    return { ...cam, zoomOn: obj.id, zoomUntil: now + ZOOM_MS, lastZoomAt: now,
+             x: obj.x, y: obj.y, zoom: CLOSE_ZOOM };
   }
-  if (ev.kind === "piece_placed" && !ours) return cam;   // too frequent to announce
+  if (ours || ev.kind === "piece_placed") return cam;   // too frequent to announce
   return { ...cam, notice: ev.public_text || "Something happened elsewhere.",
            noticeUntil: now + NOTICE_MS };
 }
@@ -169,8 +195,9 @@ export function cameraTick(cam: CameraState, w: CamWorld, activity: Map<string, 
       if (!shotLong && p) return settle(next, w);
       const other = busiestProject(w, activity, next.target);
       const done = p ? `${projectLabel(w, p)} is finished.` : "That project is gone.";
-      return other ? followProject(w, other, now, `${done} Now following ${projectLabel(w, other)}.`)
-                   : wholeVillage(w, now, `${done} Watching the whole village.`);
+      return keepLimit(next, other
+        ? followProject(w, other, now, `${done} Now following ${projectLabel(w, other)}.`)
+        : wholeVillage(w, now, `${done} Watching the whole village.`));
     }
     const last = activity.get(p.id) ?? next.shotStart;
     if (shotLong && now - last >= STALL_MS) {
@@ -179,7 +206,7 @@ export function cameraTick(cam: CameraState, w: CamWorld, activity: Map<string, 
       if (other && fresh) {
         const why = w.characters.find((c) => c.id === p.owner)?.blocked_reason;
         const stalled = `${projectLabel(w, p)} has stalled${why ? ` (${why})` : ""}.`;
-        return followProject(w, other, now, `${stalled} Cutting to ${projectLabel(w, other)}.`);
+        return keepLimit(next, followProject(w, other, now, `${stalled} Cutting to ${projectLabel(w, other)}.`));
       }
     }
   }

@@ -12,6 +12,7 @@ from ...types import UNSET, Response, Unset
 def _get_kwargs(
     *,
     session_id: None | str | Unset = UNSET,
+    terrain: bool | Unset = True,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
@@ -22,6 +23,8 @@ def _get_kwargs(
     else:
         json_session_id = session_id
     params["session_id"] = json_session_id
+
+    params["terrain"] = terrain
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -67,6 +70,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient | Client,
     session_id: None | str | Unset = UNSET,
+    terrain: bool | Unset = True,
 ) -> Response[Any | HTTPValidationError]:
     """Get State
 
@@ -75,6 +79,7 @@ def sync_detailed(
 
     Args:
         session_id (None | str | Unset):
+        terrain (bool | Unset):  Default: True.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -86,6 +91,7 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         session_id=session_id,
+        terrain=terrain,
     )
 
     response = client.get_httpx_client().request(
@@ -99,6 +105,7 @@ def sync(
     *,
     client: AuthenticatedClient | Client,
     session_id: None | str | Unset = UNSET,
+    terrain: bool | Unset = True,
 ) -> Any | HTTPValidationError | None:
     """Get State
 
@@ -107,6 +114,7 @@ def sync(
 
     Args:
         session_id (None | str | Unset):
+        terrain (bool | Unset):  Default: True.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -119,6 +127,7 @@ def sync(
     return sync_detailed(
         client=client,
         session_id=session_id,
+        terrain=terrain,
     ).parsed
 
 
@@ -126,6 +135,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient | Client,
     session_id: None | str | Unset = UNSET,
+    terrain: bool | Unset = True,
 ) -> Response[Any | HTTPValidationError]:
     """Get State
 
@@ -134,6 +144,7 @@ async def asyncio_detailed(
 
     Args:
         session_id (None | str | Unset):
+        terrain (bool | Unset):  Default: True.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -145,6 +156,7 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         session_id=session_id,
+        terrain=terrain,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -156,6 +168,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient | Client,
     session_id: None | str | Unset = UNSET,
+    terrain: bool | Unset = True,
 ) -> Any | HTTPValidationError | None:
     """Get State
 
@@ -164,6 +177,7 @@ async def asyncio(
 
     Args:
         session_id (None | str | Unset):
+        terrain (bool | Unset):  Default: True.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -177,5 +191,6 @@ async def asyncio(
         await asyncio_detailed(
             client=client,
             session_id=session_id,
+            terrain=terrain,
         )
     ).parsed

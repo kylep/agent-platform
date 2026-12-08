@@ -47,6 +47,11 @@ const KINDS: Record<string, Category> = {
   character_joined: C.session, no_big_jobs: C.session, walk_to_square: C.session,
 };
 
+/** Whether the feed shows this kind at all (the page keeps only these). */
+export const isFeedKind = (kind: string) => kind in KINDS;
+/** Spoken kinds: the page buffers them apart so speech can't push the story out. */
+export const SPEECH_KINDS = new Set(["say", "tell", "chatter"]);
+
 /** A prompt change appears in the feed only a minute after it applies. */
 export const PROMPT_NOTE_DELAY_MS = 60_000;
 
@@ -60,8 +65,9 @@ export function feedItems(events: FeedEvent[], nowMs: number, opts: { chatter?: 
     if (e.kind === "chatter" && opts.chatter === false) continue;
     if (e.kind === "prompt_change_applied" && e.at && nowMs - Date.parse(e.at) < PROMPT_NOTE_DELAY_MS) continue;
     const prev = out[out.length - 1];
+    const obj = e.data?.object;
     if (prev && e.kind === "piece_placed" && prev.kind === "piece_placed" && prev.actor === e.actor
-        && prev.data?.object === e.data?.object) {
+        && typeof obj === "string" && typeof prev.data?.object === "string" && prev.data.object === obj) {
       prev.count += 1;
       continue;
     }
@@ -79,11 +85,11 @@ export function ago(at: string | null | undefined, nowMs: number): string {
   return `${Math.round(s / 3600)}h ago`;
 }
 
-function line(it: FeedItem): string {
+function line(it: FeedItem, objects: Record<string, string>): string {
   const text = it.public_text || it.kind.replace(/_/g, " ");
   if (it.count > 1 && it.kind === "piece_placed") {
-    const into = text.replace(/^.*? fitted \S+ into /, "");
-    return `fitted ${it.count} pieces into ${into}`;
+    const what = objects[String(it.data?.object)] || "the same build";
+    return `fitted ${it.count} pieces into ${what}`;
   }
   return text;
 }
@@ -91,10 +97,13 @@ function line(it: FeedItem): string {
 export type FeedProps = {
   events: FeedEvent[]; nowMs: number; names: Record<string, string>;
   faces: Record<string, string>; chatter?: boolean;
+  /** object id → its public name, for folded runs of pieces */
+  objects?: Record<string, string>;
   onFocus?: (actor: string) => void; max?: number;
 };
 
-export default function Feed({ events, nowMs, names, faces, chatter = true, onFocus, max = 40 }: FeedProps) {
+export default function Feed({ events, nowMs, names, faces, chatter = true, objects = {}, onFocus,
+  max = 40 }: FeedProps) {
   const items = feedItems(events, nowMs, { chatter }).slice(0, max);
   return (
     <section aria-label="Feed" className="village-feed">
@@ -104,7 +113,7 @@ export default function Feed({ events, nowMs, names, faces, chatter = true, onFo
         : <ol className="village-feed-list">
             {items.map((it) => {
               const who = it.actor ? names[it.actor] ?? it.actor : null;
-              const text = line(it);
+              const text = line(it, objects);
               const startsWithName = Boolean(who && text.startsWith(who));
               const spoken = it.kind === "say" || it.kind === "tell" || it.kind === "chatter";
               const rest = startsWithName ? text.slice(who!.length)
