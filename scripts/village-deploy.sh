@@ -27,7 +27,7 @@ trap 'rm -f "$V"' EXIT
 helm --kubeconfig "$K" -n agent-platform get values ap | tail -n +2 > "$V"
 [ -n "$(ls charts/agent-platform/charts/*.tgz 2>/dev/null)" ] || { echo "HELM_DEPS_MISSING: copy charts/agent-platform/charts/*.tgz from the main checkout (gitignored)"; exit 1; }
 H=$(mktemp)
-if ! helm --kubeconfig "$K" upgrade ap charts/agent-platform -n agent-platform -f "$V" \
+if ! helm --kubeconfig "$K" upgrade ap charts/agent-platform -n agent-platform -f "$V" --timeout 10m \
   --set images.backend.tag=$TAG --set images.web.tag=$TAG --set images.runnerDev.tag=$TAG \
   --set village.enabled=true --set env.AP_GLOBAL_CONCURRENCY=8 > "$H" 2>&1; then
   echo HELM_FAILED; grep -E '^Error' "$H"; rm -f "$H"; exit 1
