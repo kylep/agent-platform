@@ -1,12 +1,11 @@
 """U9 (plan §10.3, §10.5, §12 P2): private text stays private, end to end.
 
-One unique token goes into Pai's private note, a knowledge row and a pending
-"how I play" change. A whole simulated session runs (planner ops, a
+One unique token goes into Pai's private note, a knowledge row, a pending
+"how I play" change and an unshared marked moment. A whole simulated session runs (planner ops, a
 look-back, close). The token never appears in an event's public text or
 data, a Kafka frame or event, the spectator API, its SSE stream, or anything
-Kai's planner or look-back reads. Recap and replay are Phase 3 (U10): their
-payloads are built from these same event rows and snapshots, so this test is
-where their check belongs when they land.
+Kai's planner or look-back reads, nor the recap, past-days and replay
+payloads (U10), which are built from these same event rows and snapshots.
 """
 import asyncio
 import json
@@ -14,8 +13,8 @@ import uuid
 
 from sqlalchemy import select, update
 
-from agentplatform.db import (VillageEvent, VillageKnowledge, VillagePromptChange,
-                              VillageSession)
+from agentplatform.db import (VillageEvent, VillageKnowledge, VillageMark,
+                              VillagePromptChange, VillageSession)
 from agentplatform.village import reflection as R
 from agentplatform.village import runs
 
@@ -55,6 +54,8 @@ async def test_private_text_never_leaves_its_owner(sf, producer, seed_agent, adm
                                session_id="inj"))
         s.add(VillagePromptChange(agent="pai", session_id="inj", section_after=f"play {token}",
                                   state="pending"))
+        s.add(VillageMark(agent="pai", session_id="inj", tick=5, x=0, y=0,
+                          sentence=f"unshared {token}", shared=False))
         await s.commit()
     # Not vacuous: the owner can read it back.
     mine = (await port.call("pai", look_back, {"action": "recall_notes",
@@ -90,7 +91,9 @@ async def test_private_text_never_leaves_its_owner(sf, producer, seed_agent, adm
                          default=str) for e in events]
     public.append(json.dumps(producer.published, default=str))      # Kafka events + frames
     for path in ("/api/village/state", "/api/village/events?session_id=inj",
-                 "/api/village/sessions", "/api/village/admin", "/api/village/config"):
+                 "/api/village/sessions", "/api/village/admin", "/api/village/config",
+                 "/api/village/recap", "/api/village/days", "/api/village/replay/inj",
+                 "/api/village/replay/latest"):
         r = await admin_client.get(path)
         assert r.status_code == 200, (path, r.text)
         public.append(r.text)

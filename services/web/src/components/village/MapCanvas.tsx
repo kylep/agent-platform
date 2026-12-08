@@ -17,6 +17,12 @@ export type MapCanvasProps = {
   map?: VMap; characters: VCharacter[]; objects?: VObject[];
   follow?: string | null; whole?: boolean; onPick?: (id: string | null) => void;
   width?: number; height?: number;
+  /** Residents, drawn as small dots (the replay passes them). */
+  residents?: VCharacter[];
+  /** Object ids to ring in the accent colour (the replay's "new things"). */
+  outlined?: string[];
+  /** Landmark name → tile, drawn as faint labels (the replay passes them). */
+  places?: Record<string, [number, number]> | null;
 };
 
 const DEFAULT_W = 64;
@@ -30,12 +36,12 @@ function faceOf(c: VCharacter): string {
 }
 
 export default function MapCanvas({ map, characters, objects = [], follow = null, whole = true,
-  onPick, width = 960, height = 600 }: MapCanvasProps) {
+  onPick, width = 960, height = 600, residents = [], outlined = [], places = null }: MapCanvasProps) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const live = useRef({ characters, objects, follow, whole, map, onPick });
+  const live = useRef({ characters, objects, follow, whole, map, onPick, residents, outlined, places });
   const pos = useRef(new Map<string, { x: number; y: number }>());
   const camera = useRef({ x: DEFAULT_W / 2, y: DEFAULT_H / 2, scale: 0 });
-  live.current = { characters, objects, follow, whole, map, onPick };
+  live.current = { characters, objects, follow, whole, map, onPick, residents, outlined, places };
 
   useEffect(() => {
     const canvas = ref.current;
@@ -48,7 +54,8 @@ export default function MapCanvas({ map, characters, objects = [], follow = null
       series: SERIES.map(tok) };
     let raf = 0;
     const draw = () => {
-      const { characters: chars, objects: objs, follow: fol, whole: all, map: m } = live.current;
+      const { characters: chars, objects: objs, follow: fol, whole: all, map: m,
+        residents: res, outlined: ring, places: marks } = live.current;
       const mw = m?.w ?? DEFAULT_W, mh = m?.h ?? DEFAULT_H;
       const cam = camera.current;
       const followed = fol ? pos.current.get(fol) : undefined;
@@ -65,11 +72,28 @@ export default function MapCanvas({ map, characters, objects = [], follow = null
       ctx.fillStyle = colors.bg; ctx.fillRect(0, 0, width, height);
       ctx.strokeStyle = colors.grid; ctx.lineWidth = 1;
       ctx.strokeRect(toX(0), toY(0), mw * cam.scale, mh * cam.scale);
+      if (marks) {
+        ctx.fillStyle = colors.muted; ctx.font = "11px sans-serif";
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        for (const [label, [px, py]] of Object.entries(marks))
+          ctx.fillText(label.replace(/_/g, " "), toX(px), toY(py));
+      }
       for (const o of objs) {
         ctx.fillStyle = colors.obj; ctx.strokeStyle = colors.muted;
         const s = cam.scale;
         ctx.fillRect(toX(o.x) - s / 2, toY(o.y) - s / 2, s, s);
         ctx.strokeRect(toX(o.x) - s / 2, toY(o.y) - s / 2, s, s);
+        if (ring.includes(o.id)) {
+          ctx.strokeStyle = colors.accent; ctx.lineWidth = 3;
+          ctx.strokeRect(toX(o.x) - s, toY(o.y) - s, s * 2, s * 2);
+          ctx.lineWidth = 1;
+        }
+      }
+      ctx.fillStyle = colors.muted;
+      for (const r of res) {
+        ctx.beginPath();
+        ctx.arc(toX(r.x), toY(r.y), Math.max(3, cam.scale * 0.3), 0, Math.PI * 2);
+        ctx.fill();
       }
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
       chars.forEach((c, i) => {

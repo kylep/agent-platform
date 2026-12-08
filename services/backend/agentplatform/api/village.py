@@ -35,7 +35,7 @@ from agentplatform.api.auth import require_role, still_signed_in, stream_cookie
 from agentplatform.db import (AgentDef, VillageConfig, VillageEvent, VillagePlannerCycle,
                               VillagePromptChange, VillageRun, VillageSession, VillageSnapshot,
                               utcnow)
-from agentplatform.village import contract, glue, selfevo
+from agentplatform.village import contract, glue, recap, selfevo
 from agentplatform.village.clock import local_day
 
 router = APIRouter(tags=["village"])
@@ -425,6 +425,73 @@ async def list_trials(request: Request, caller: str = Depends(ADMIN)):
     persona's own public note only, never the section."""
     async with request.app.state.session_factory() as s:
         return {"trials": await selfevo.trials_public(s)}
+
+
+# --- recap, past days and replay (§9 Today so far / Since last time / Replay; U10) ---------
+
+PAST_STATES = ("closed", "rest", "skipped")
+DAYS_PAGE = 60
+
+
+async def _replay_session(s, ref: str) -> VillageSession | None:
+    """`ref` is a session id, a day (YYYY-MM-DD: that day's daily session,
+    else its newest closed one) or `latest` (the newest closed session)."""
+    stmt = select(VillageSession).where(VillageSession.state == "closed")
+    if ref == "latest":
+        return (await s.execute(stmt.order_by(VillageSession.created_at.desc())
+                                .limit(1))).scalar_one_or_none()
+    if len(ref) == 10 and ref[4] == "-" and ref[7] == "-":
+        rows = (await s.execute(select(VillageSession).where(VillageSession.day == ref)
+                                .order_by(VillageSession.created_at.desc()))).scalars().all()
+        return (next((r for r in rows if r.kind == "daily" and r.state == "closed"), None)
+                or next((r for r in rows if r.state == "closed"), None)
+                or (rows[0] if rows else None))
+    return await s.get(VillageSession, ref)
+
+
+@router.get("/api/village/recap")
+async def get_recap(request: Request, caller: str = Depends(ADMIN)):
+    """Today so far (`current`: the live session, else the newest) and the
+    Since-last-time strip (`last_closed`). Built by code from public rows."""
+    async with request.app.state.session_factory() as s:
+        cur = await _current_session(s)
+        last = (await s.execute(select(VillageSession).where(VillageSession.state == "closed")
+                                .order_by(VillageSession.created_at.desc()).limit(1))
+                ).scalar_one_or_none()
+        return {"current": await recap.recap_for(s, session_out(cur)) if cur else None,
+                "last_closed": await recap.recap_for(s, session_out(last)) if last else None}
+
+
+@router.get("/api/village/days")
+async def list_days(request: Request, limit: int = 14, caller: str = Depends(ADMIN)):
+    """Past sessions, newest first, each closed one with its recap. Rest and
+    skipped days are listed too, with their reason and no recap."""
+    async with request.app.state.session_factory() as s:
+        rows = (await s.execute(select(VillageSession)
+                                .where(VillageSession.state.in_(PAST_STATES))
+                                .order_by(VillageSession.day.desc(),
+                                          VillageSession.created_at.desc())
+                                .limit(max(1, min(limit, DAYS_PAGE))))).scalars().all()
+        out = []
+        for r in rows:
+            sess = session_out(r)
+            out.append({"session": sess,
+                        "recap": await recap.recap_for(s, sess) if r.state == "closed" else None})
+    return {"days": out}
+
+
+@router.get("/api/village/replay/{ref}")
+async def get_replay(ref: str, request: Request, caller: str = Depends(ADMIN)):
+    """A closed session to scrub or play: frames from its snapshots, its
+    public story events, the pauses (== Today so far), each character's
+    shared moment and the things to outline at the end."""
+    async with request.app.state.session_factory() as s:
+        row = await _replay_session(s, ref)
+        if row is None:
+            raise HTTPException(404, "no such session")
+        if row.state != "closed":
+            raise HTTPException(409, f"the session is {row.state}; a replay needs a closed one")
+        return await recap.replay_for(s, session_out(row))
 
 
 @router.get("/api/village/glossary")
