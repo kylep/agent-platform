@@ -272,6 +272,9 @@ class Event(_Record):
     subjects: list[str] = field(default_factory=list)
     public_text: str | None = None            # public by construction, ≤200
     data: dict[str, Any] = field(default_factory=dict)
+    # The journal command whose apply emitted it (journal.apply_command), so
+    # recovery can supersede exactly the events the replay re-emits.
+    cmd_seq: int | None = None
 
 
 @dataclass

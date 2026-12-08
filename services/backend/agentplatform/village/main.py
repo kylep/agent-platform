@@ -30,7 +30,7 @@ from agentplatform.village.bus import VillageBus
 from agentplatform.village.clock import SessionClock, codex_in_use_reader, snapshot_reader
 from agentplatform.village.contract import (FRAME_EVERY_TICKS, TICK_S, Command, CommandResult,
                                             Event, Snapshot, World)
-from agentplatform.village.journal import Journal, LockLost, advance, recover
+from agentplatform.village.journal import Journal, LockLost, advance, apply_command, recover
 from agentplatform.village.store import SnapshotPolicy, StoreWriter, VillagePruner, VillageStore, aware
 
 log = logging.getLogger("village.main")
@@ -280,23 +280,27 @@ class Engine:
         self.close_attempts = 0
         row = await self.store.update_session(row.id, state="closed", ended_at=self._now(),
                                               end_reason=row.end_reason or "time",
-                                              tick_end=self.world.tick)
-        await self._save_recap(row.id)
+                                              tick_end=self.world.tick,
+                                              recap=await self._build_recap(row))
         self.policy.reset(self.world.tick, snap.state_hash)
         self.pending_close = False
         self.bus.session(row.day, {"session_id": row.id, "day": row.day, "kind": row.kind,
                                    "state": "closed", "event": "closed", "end_reason": row.end_reason})
         self.session_id = self.session_row = None
 
-    async def _save_recap(self, session_id: str) -> None:
-        """Persist the day recap once `closed` is committed (every close-hook
-        event is in by then). Best effort: the days list builds a missing one."""
+    async def _build_recap(self, row) -> dict[str, Any] | None:
+        """The day recap, committed in the same write as `closed`: every
+        close-hook event is flushed first. If building fails the row closes
+        without one; the API rebuilds it on first read and the pruner keeps
+        the session's events until it exists."""
         try:
             await self.writer.flush()
-            from .recap import save_recap
-            await save_recap(self.store.sf, session_id)
+            from .recap import recap_for
+            async with self.store.sf() as s:
+                return await recap_for(s, {"id": row.id, "day": row.day, "kind": row.kind})
         except Exception:
-            log.exception("village: recap not saved at close; built on first read instead")
+            log.exception("village: recap not built at close; built on first read instead")
+            return None
 
     # --- the tick (sync: never awaits the DB or the network) ----------------------
     def tick_once(self) -> list[Event]:
@@ -305,7 +309,7 @@ class Engine:
         world, sid = self.world, self.session_id
         while self.journal.inbox:
             cmd: Command = self.journal.inbox.popleft()
-            result: CommandResult = world.apply(cmd)
+            result: CommandResult = apply_command(world, cmd)
             self.last_applied_seq = max(self.last_applied_seq, cmd.seq or 0)
             self.writer.push_applied(cmd.seq, world.tick, result.state, result.reason)
             self.bus.command(cmd.persona, {"seq": cmd.seq, "action": cmd.action, "source": cmd.source,

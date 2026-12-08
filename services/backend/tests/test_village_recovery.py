@@ -177,3 +177,52 @@ async def test_losing_the_lock_connection_stops_the_engine(sf):
     with pytest.raises(RuntimeError, match="lock lost"):
         await eng.watch_lock(every_s=0)
     assert not eng.live and not eng.has_lock
+
+
+async def test_a_command_applied_at_the_snapshot_tick_is_not_duplicated_by_recovery(sf):
+    """P3 review: snapshot at T, a `say` applied right after it (its event is
+    at tick T too), freeze at T+1, crash before close. Recovery replays the
+    say; the original must be superseded, so the recap counts one line."""
+    from datetime import timedelta
+
+    from agentplatform.events import FakeProducer
+    from agentplatform.village import recap as R
+    from agentplatform.village.main import default_make_world
+    from tests.test_village_store import T0, Now
+
+    async def none(*_):
+        return None
+
+    async def no(*_):
+        return False
+
+    def real(epoch):
+        e = Engine(sf, FakeProducer(), make_world=default_make_world, lock=NullLock(), now=Now(),
+                   epoch=epoch, quota=none, codex_in_use=no)
+        e.has_lock = True
+        return e
+
+    a = real("epoch-a")
+    await a.boot()
+    row = await a.store.add_session(day="2026-11-27", kind="test", state="live", length_min=60,
+                                    planned_start=T0, planned_end=T0 + timedelta(hours=1),
+                                    started_at=T0)
+    await a.open_session(row)
+    await run_ticks(a, 40)
+    async with sf() as s:
+        snap_tick = (await s.execute(select(VillageSnapshot.tick).where(
+            VillageSnapshot.kind == "periodic").order_by(VillageSnapshot.tick.desc()))).scalars().first()
+    assert snap_tick == a.world.tick
+    await a.journal.submit(a.session_id, "admin", "say", {"line": "Hello, village."}, persona="pai")
+    a.tick_once()                                  # the say lands at tick T, after the snapshot
+    await a.journal.system(a.session_id, "freeze")
+    a.tick_once()
+    await a.writer.flush()                         # crash: close never ran
+    b = real("epoch-b")
+    await b.boot()
+    await b.writer.flush()
+    says = [e for e in await non_superseded(sf) if e.kind == "say"]
+    assert [(e.tick, e.public_text) for e in says] == [(snap_tick, "Hello, village.")]
+    async with sf() as s:
+        rc = await R.recap_for(s, {"id": row.id, "day": row.day, "kind": row.kind})
+    assert rc["highlights"]["by_character"]["pai"]["said"] == 1

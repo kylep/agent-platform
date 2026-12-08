@@ -164,6 +164,18 @@ class Journal:
 
 # --- ticking, shared by the live loop and replay ---------------------------------
 
+def apply_command(world: World, cmd: Command) -> CommandResult:
+    """Apply one journal command and tag the events it emitted with its seq
+    (the live tick and recovery both go through here)."""
+    out = getattr(world, "_out", None)
+    before = len(out) if out is not None else 0
+    result = world.apply(cmd)
+    if out is not None:
+        for ev in out[before:]:
+            ev.cmd_seq = cmd.seq
+    return result
+
+
 def advance(world: World) -> list[Event]:
     """One fixed tick plus the heartbeat. The ONLY place a tick is stepped, so
     the live loop and recovery cannot disagree about heartbeat ticks."""
@@ -207,7 +219,7 @@ async def recover(store: VillageStore, journal: Journal, make_world: Callable[[d
     heartbeats = await store.heartbeats_after(session_id, snap.tick, epoch)
     seen_ticks = [c.apply_tick for c in commands if c.apply_tick is not None]
     target = max([await store.max_event_tick(session_id, snap.tick, epoch), snap.tick, *seen_ticks])
-    rec.superseded = await store.supersede(session_id, snap.tick, epoch)
+    rec.superseded = await store.supersede(session_id, snap.tick, epoch, snap.last_applied_seq)
 
     def check() -> None:
         want = heartbeats.get(world.tick)
@@ -216,7 +228,7 @@ async def recover(store: VillageStore, journal: Journal, make_world: Callable[[d
             rec.mismatches.append({"tick": world.tick, "expected": want, "got": world.state_hash()})
 
     def apply(cmd: Command) -> None:
-        result = world.apply(cmd)
+        result = apply_command(world, cmd)
         rec.applied.append((cmd.seq, world.tick, result))
         if cmd.seq is not None and cmd.seq > rec.last_applied_seq:
             rec.last_applied_seq = cmd.seq

@@ -19,15 +19,15 @@ The pure builders take plain dicts so the tests and the routes share them;
 """
 from __future__ import annotations
 
-import math
 from typing import Any, Iterable
 
 from sqlalchemy import func, select
 
 from agentplatform.db import AgentDef, VillageEvent, VillageMark, VillageSession, VillageSnapshot
 
-from .contract import TICK_HZ
+from .contract import MAP_H, MAP_W, TICK_HZ
 from .glue import public_view
+from .mapdata import LANDMARKS
 from .store import CLIP_HALF_WINDOW_TICKS
 
 EMPTY_STRIP = "Nothing new was built last session."
@@ -92,7 +92,12 @@ def _live(events: Iterable[Any]) -> list[dict[str, Any]]:
 
 
 def _view(state: dict | None) -> dict[str, Any] | None:
-    """The public view of a World snapshot, or None for anything else."""
+    """The public view of a World snapshot (or of a slimmed one, which keeps
+    only its public frame: store.VillagePruner), or None for anything else."""
+    if isinstance(state, dict) and isinstance(state.get("frame"), dict):
+        f = state["frame"]
+        return {"characters": f.get("characters") or [], "residents": f.get("residents") or [],
+                "objects": f.get("objects") or [], "weather": f.get("weather")}
     if not isinstance(state, dict) or "actors" not in state:
         return None
     return public_view(state)
@@ -286,10 +291,12 @@ def _sample(snaps: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
 
 
 def build_replay(session: dict[str, Any], events: Iterable[Any], snapshots: Iterable[dict],
-                 marks: Iterable[Any], faces: dict[str, str] | None = None) -> dict[str, Any]:
+                 marks: Iterable[Any], faces: dict[str, str] | None = None,
+                 saved: dict[str, Any] | None = None) -> dict[str, Any]:
     """"Today in one minute": frames to tween between, the story events, the
     pauses (== Today so far), each character's shared moment, and the new
-    things to outline at the end."""
+    things to outline at the end. `saved` is the recap saved at close: its
+    counts come from every event, not the replay's thinned sample."""
     events, marks = list(events), list(marks)
     snaps = sorted(snapshots, key=lambda s: (int(s.get("tick") or 0),
                                              {"open": 0, "periodic": 1, "replay": 1, "close": 2}.get(s.get("kind"), 1)))
@@ -298,8 +305,13 @@ def build_replay(session: dict[str, Any], events: Iterable[Any], snapshots: Iter
                   snaps[-1] if snaps else None)
     open_state = opened.get("state") if opened else None
     close_state = closed.get("state") if closed else None
-    rc = build_recap(session, events, open_state, close_state, marks)
+    rc = saved or build_recap(session, events, open_state, close_state, marks)
     frames = [_frame(s) for s in _sample(snaps, FRAMES_MAX)]
+    last_objects: list = []
+    for f in frames:                    # thinned frames omit unchanged objects
+        if f.get("objects") is None:
+            f["objects"] = last_objects
+        last_objects = f["objects"]
     story = [e for e in _live(events) if e["kind"] in REPLAY_KINDS]
     ticks = [f["tick"] for f in frames] + [e["tick"] for e in story]
     start, end = (min(ticks), max(ticks)) if ticks else (0, 0)
@@ -309,12 +321,12 @@ def build_replay(session: dict[str, Any], events: Iterable[Any], snapshots: Iter
             "pauses": [{"tick": t["tick"], "caption": t["caption"]} for t in rc["today"]]}
     before = _objects(_view(open_state))
     new = [oid for oid in _objects(_view(close_state)) if oid not in before]
-    view = _view(close_state) or _view(open_state) or {}
     gaps = [b["tick"] - a["tick"] for a, b in zip(frames, frames[1:])]
     max_gap_s = round(max(gaps) / TICK_HZ) if gaps else 0
     return {"session": session, "recap": rc, "tick_start": start, "tick_end": end,
             "approximate": max_gap_s > APPROXIMATE_GAP_S, "max_gap_s": max_gap_s,
-            "map": view.get("map"), "places": view.get("places"), "faces": faces or {},
+            "map": {"w": MAP_W, "h": MAP_H}, "places": {k: list(v) for k, v in sorted(LANDMARKS.items())},
+            "faces": faces or {},
             "frames": frames, "events": story, "moments": moments(marks), "plan": plan,
             "new_objects": new}
 
@@ -333,15 +345,18 @@ async def load_events(s, session_id: str, kinds: Iterable[str]) -> list[VillageE
 
 async def load_story(s, session_id: str) -> list[VillageEvent]:
     """The replay's events: every story kind whole, the frequent ones thinned
-    evenly in SQL (every n-th by seq) to about THIN_MAX each."""
+    evenly per kind in SQL (ROW_NUMBER over the kind, every n-th row, n =
+    ceil(count / THIN_MAX)), so each keeps about THIN_MAX rows from start to end."""
     rows = await load_events(s, session_id, REPLAY_KINDS - set(THIN_KINDS))
-    for kind in THIN_KINDS:
-        where = (*_events_where(session_id), VillageEvent.kind == kind)
-        n = (await s.execute(select(func.count()).select_from(VillageEvent).where(*where))).scalar() or 0
-        stmt = select(VillageEvent).where(*where)
-        if n > THIN_MAX:
-            stmt = stmt.where(VillageEvent.seq % math.ceil(n / THIN_MAX) == 0)
-        rows += list((await s.execute(stmt.order_by(VillageEvent.seq).limit(THIN_MAX * 2))).scalars())
+    ranked = select(
+        VillageEvent.seq.label("seq"),
+        func.row_number().over(partition_by=VillageEvent.kind, order_by=VillageEvent.seq).label("rn"),
+        func.count().over(partition_by=VillageEvent.kind).label("n"),
+    ).where(*_events_where(session_id), VillageEvent.kind.in_(THIN_KINDS)).subquery()
+    every = (ranked.c.n + (THIN_MAX - 1)) / THIN_MAX           # integer ceil(n / THIN_MAX)
+    picked = select(ranked.c.seq).where((ranked.c.rn - 1) % every == 0)
+    rows += list((await s.execute(select(VillageEvent).where(VillageEvent.seq.in_(picked))
+                                  .order_by(VillageEvent.seq))).scalars())
     rows.sort(key=lambda r: r.seq)
     return rows
 
@@ -388,7 +403,7 @@ async def recap_for(s, session: dict[str, Any]) -> dict[str, Any]:
                        await load_shared_marks(s, sid))
 
 
-async def replay_for(s, session: dict[str, Any]) -> dict[str, Any]:
+async def replay_for(s, session: dict[str, Any], saved: dict[str, Any] | None = None) -> dict[str, Any]:
     sid = session["id"]
     snaps = await load_snapshots(s, sid)
     names = {c["id"] for x in snaps[-1:] for c in (_view(x["state"]) or {}).get("characters") or []}
@@ -398,7 +413,7 @@ async def replay_for(s, session: dict[str, Any]) -> dict[str, Any]:
                                 .where(AgentDef.name.in_(names)))).all()
         faces = {n: i for n, i in rows if i}
     return build_replay(session, await load_story(s, sid), snaps,
-                        await load_shared_marks(s, sid), faces)
+                        await load_shared_marks(s, sid), faces, saved)
 
 
 async def stored_recap(s, row: VillageSession, session: dict[str, Any]) -> dict[str, Any] | None:

@@ -136,10 +136,10 @@ The world is held as an in-memory model. It is persisted as **snapshot + command
 | Table | Key columns | Notes |
 |---|---|---|
 | `village_config` | `id=1`, `rules` JSON, `updated_by`, `updated_at` | Every cheap-to-flip rule (§13). Admin PATCH only. |
-| `village_sessions` | `id`, `day` (Toronto date), `kind` daily·test, `planned_start`, `planned_end`, `length_min` (60/30/0), `state` scheduled·live·closing·closed·rest·skipped, `quota_at_start` JSON, `quota_reason`, `started_at`, `ended_at`, `end_reason`, `tick_start/end` | Partial unique index on `day` **where `kind='daily'`**: one daily row per day, any number of test rows. Rest and skipped days have a row so the screen can say why. |
+| `village_sessions` | `id`, `day` (Toronto date), `kind` daily·test, `planned_start`, `planned_end`, `length_min` (60/30/0), `state` scheduled·live·closing·closed·rest·skipped, `quota_at_start` JSON, `quota_reason`, `started_at`, `ended_at`, `end_reason`, `tick_start/end`, `recap` JSON (saved with `closed`, U10) | Partial unique index on `day` **where `kind='daily'`**: one daily row per day, any number of test rows. Rest and skipped days have a row so the screen can say why. |
 | `village_commands` (the journal) | `seq` bigserial, `session_id`, `source` planner·reflection·admin·system, `run_id`, `persona`, `request_id`, `args_hash`, `action`, `args` JSON, `state` accepted·applied·refused, `reason`, `apply_tick` | Unique `(run_id, request_id)`. Written and **committed before the tool gets its ack**. `system` covers clock commands (T-10, T-3, T-0, quota close) so they replay too. `apply_tick` is set by the tick that applied it. |
-| `village_snapshots` | `id`, `session_id`, `tick`, `last_applied_seq`, `state_hash`, `state` JSONB (~50–200 KB), `kind` periodic·open·close | `open`/`close` kept forever. Periodic: written only when `state_hash` changed; every 5 s for the first 5 min of a session, then 1/min; pruned after 2 days (§2.1). |
-| `village_events` | `seq` bigserial, `session_id`, `epoch` (engine boot id), `tick`, `kind`, `actor`, `subjects` JSON, `public_text` (≤200), `data` JSON, `superseded` bool | Public by construction. Powers feed, replay, strip, object history, block list. On recovery, events from the previous epoch with `tick > snapshot.tick` are marked `superseded` (the replay re-emits them). Readers filter `superseded=false`. Also holds `heartbeat` events (`data.state_hash`) every 20 ticks for L7. |
+| `village_snapshots` | `id`, `session_id`, `tick`, `last_applied_seq`, `state_hash`, `state` JSONB (~50–200 KB), `kind` periodic·open·close·replay | `open`/`close` kept in full for 90 days, then as their public frame (§2.1). Periodic: written only when `state_hash` changed; every 5 s for the first 5 min of a session, then 1/min; pruned after 2 days (§2.1). |
+| `village_events` | `seq` bigserial, `session_id`, `epoch` (engine boot id), `tick`, `kind`, `actor`, `subjects` JSON, `public_text` (≤200), `data` JSON, `superseded` bool, `cmd_seq` (the journal command that emitted it, if any) | Public by construction. Powers feed, replay, strip, object history, block list. On recovery, events from the previous epoch with `tick > snapshot.tick`, or emitted by a command with `cmd_seq > snapshot.last_applied_seq` (a command applied just after a snapshot at tick T emits at T), are marked `superseded` (the replay re-emits them). Readers filter `superseded=false`. Also holds `heartbeat` events (`data.state_hash`) every 20 ticks for L7. |
 | `village_runs` | `id`, `session_id`, `persona`, `role` planner·reflection, `run_id` unique, `slot` (n or `final`, reflections), `attempt`, `state` launching·running·done·skipped·failed·cancelled, `reason`, `launched_at`, `finished_at` | **The fence key.** Inserted and committed before `materialize_run`; marked `failed` with the exception if materialize raises. The fence matches a row in any state (§10.2). |
 | `village_planner_cycles` | `id`, `session_id`, `persona`, `run_id`, `wait_returned_at`, `wake_reason`, `edit_at`, `think_ms` (wait return → edit arrival), `ops_applied`, `ops_refused` JSON | Answers "why did Kai stand still?". Token counts come from the run's own metrics, not here. |
 | `village_notes` | `id`, `agent`, `session_id`, `text` (≤1000), `links` JSON, `shown_session_id` | **Private.** Owner-only through the tool and the owner's planner reminders. Never in any API serializer. Append-only (a changed feeling is a new note beside the old one). [A13] |
@@ -150,12 +150,22 @@ The world is held as an in-memory model. It is persisted as **snapshot + command
 | `village_viewer_settings` | `principal`, `settings` JSON | Server side so "Settings are kept". |
 
 ### 2.1 Storage budget and pruning
-`store.VillagePruner` runs in the engine (the `*_pruner` loop shape from `dispatcher_main.py:116-123`), once an hour, outside sessions only:
-- periodic snapshots older than 2 days → deleted (open/close kept);
+`store.VillagePruner` runs in the engine (the `*_pruner` loop shape from `dispatcher_main.py:116-123`), once an hour, outside sessions only (revised in P3, U10):
+- first, a closed session without a saved recap gets one (`recap.recap_for`; normally saved in the same write as `closed`). A closed session's events are never deleted while its recap is missing;
+- periodic snapshots older than 2 days → a closed session keeps one public replay frame a minute (kind `replay`: the `glue.public_view` positions, captions and objects, objects omitted when unchanged since the previous kept frame); the rest are deleted. Replay frames go after 90 days;
+- open/close snapshots of closed sessions older than 90 days (recap saved) → only their public frame is kept, never the newest close (boot loads it);
 - events and commands older than 90 days → deleted, **except** the ±5 s windows referenced by a mark that a `village_prompt_changes` row points to ("a clip is kept for as long as a change points to it");
 - logs each `village_*` table size once a day.
 
-Budget: periodic snapshots ≈ 115 × ~100 KB ≈ 12 MB per session × 2 days; open/close ≈ 0.4 MB/day (≈150 MB/year); events ≈ 10k/session × ~400 B ≈ 4 MB/day (≈360 MB at 90 days); commands ≈ 3k/session × ~1 KB ≈ 3 MB/day (≈270 MB). **Steady state ≤ 1 GB.** Frames (positions) are Kafka-only and never stored. Past-days replays older than 90 days show only before/after from open/close snapshots.
+Budget per daily 60-min session. Measured locally (2026-12-08): a fresh 3-player world snapshot is 17 KB and grows with pieces and objects (estimate ≤ 100 KB); a replay frame is 1.7 KB (9 actors), plus about 150 B per object only when the objects changed. Events and commands are still the design estimates.
+- periodic snapshots: ≈ 115 × ≤ 100 KB ≈ 12 MB/day, kept 2 days → ≤ 24 MB;
+- replay frames: 60 × ~2 KB ≈ 0.12 MB/day, 90 days → ≈ 11 MB;
+- open/close: 2 × ≤ 100 KB ≈ 0.2 MB/day, full for 90 days → ≤ 18 MB, then ≈ 4 KB/day as frames (≈ 1.5 MB/year);
+- recaps (`village_sessions.recap`, lists capped at 12): ≤ 10 KB/day (≈ 3.6 MB/year);
+- events: ≈ 10k/session × ~400 B ≈ 4 MB/day → ≈ 360 MB at 90 days;
+- commands: ≈ 3k/session × ~1 KB ≈ 3 MB/day → ≈ 270 MB at 90 days.
+
+**Steady state ≈ 690 MB**, plus about 5 MB/year for the slimmed ends and recaps, so ≤ 1 GB for many years. Frames (positions) are Kafka-only and never stored. Past days older than 90 days keep their recap and the before/after frames from open/close; the replay of such a day has no story events.
 
 **World model** (in memory, serialized into the snapshot):
 - **Map:** 64×40 tiles. Terrain: grass, woods, hillside, stream, pond, reed bed, shore, dock, garden, workshop, square, stone path, far bank (clay). The far bank can't be reached until a footbridge object exists. Per-tile `wear` counter for faint chosen-path wear.

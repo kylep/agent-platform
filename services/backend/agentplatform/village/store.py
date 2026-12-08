@@ -169,18 +169,24 @@ class VillageStore:
             rows = [VillageEvent(session_id=session_id, epoch=epoch, tick=e.tick, kind=e.kind[:32],
                                  actor=(e.actor or None) and e.actor[:128], subjects=e.subjects,
                                  public_text=(e.public_text or None) and e.public_text[:200],
-                                 data=e.data) for e in events]
+                                 data=e.data, cmd_seq=e.cmd_seq) for e in events]
             s.add_all(rows)
             await s.commit()
             return rows
 
-    async def supersede(self, session_id: str, after_tick: int, new_epoch: str) -> int:
+    async def supersede(self, session_id: str, after_tick: int, new_epoch: str,
+                        after_seq: int | None = None) -> int:
         """§3.1 step 3: previous-epoch events past the snapshot are replaced by
-        the replay's re-emission."""
+        the replay's re-emission: every event after its tick, and every event a
+        command after its `last_applied_seq` emitted. A command applied just
+        after a snapshot at tick T emits at T, so the tick alone misses it."""
+        past = VillageEvent.tick > after_tick
+        if after_seq is not None:
+            past = or_(past, VillageEvent.cmd_seq > after_seq)
         async with self.sf() as s:
             res = await s.execute(update(VillageEvent).where(
                 VillageEvent.session_id == session_id, VillageEvent.epoch != new_epoch,
-                VillageEvent.tick > after_tick, VillageEvent.superseded.is_(False)
+                past, VillageEvent.superseded.is_(False)
             ).values(superseded=True))
             await s.commit()
             return res.rowcount or 0
@@ -407,14 +413,58 @@ class VillagePruner:
                 last[sid] = tick
             else:
                 drop.append(sid_row)
-        for snap_id in keep:
+        prev: dict[str, Any] = {}
+        for snap_id in keep:                  # session, then tick order
             row = await s.get(VillageSnapshot, snap_id)
-            row.state = {"frame": replay_frame(row.state or {}, row.tick)}
+            frame = replay_frame(row.state or {}, row.tick)
+            if row.session_id in prev and frame["objects"] == prev[row.session_id]:
+                del frame["objects"]          # unchanged: the reader carries the last ones forward
+            else:
+                prev[row.session_id] = frame["objects"]
+            row.state = {"frame": frame}
             row.kind = "replay"
         for i in range(0, len(drop), 500):
             deleted += (await s.execute(delete(VillageSnapshot).where(
                 VillageSnapshot.id.in_(drop[i:i + 500])))).rowcount or 0
         return deleted, len(keep)
+
+    async def _backfill_recaps(self, s, limit: int = 20) -> int:
+        """Closed sessions without a saved recap (a close whose recap failed, or
+        one closed before the column) get it here, before anything is pruned."""
+        from .recap import recap_for
+        rows = (await s.execute(select(VillageSession).where(
+            VillageSession.state == "closed", VillageSession.recap.is_(None))
+            .order_by(VillageSession.created_at).limit(limit))).scalars().all()
+        done = 0
+        for row in rows:
+            try:
+                row.recap = await recap_for(s, {"id": row.id, "day": row.day, "kind": row.kind})
+                done += 1
+            except Exception:
+                log.exception("village prune: recap for %s not built; its events are kept", row.id)
+        return done
+
+    async def _slim_ends(self, s, now: datetime) -> int:
+        """Open/close snapshots of closed sessions past 90 days keep only their
+        public frame (the replay and the strip's before/after), once the recap
+        is saved. The newest close is never touched: boot loads it."""
+        from .recap import replay_frame
+        newest = (await s.execute(select(VillageSnapshot.id).where(VillageSnapshot.kind == "close")
+                                  .order_by(VillageSnapshot.tick.desc(),
+                                            VillageSnapshot.created_at.desc()).limit(1))).scalar()
+        saved = select(VillageSession.id).where(VillageSession.state == "closed",
+                                                VillageSession.recap.is_not(None))
+        ids = (await s.execute(select(VillageSnapshot.id).where(
+            VillageSnapshot.kind.in_(("open", "close")),
+            VillageSnapshot.created_at < now - EVENT_COMMAND_KEEP,
+            VillageSnapshot.session_id.in_(saved), VillageSnapshot.id != newest))).scalars().all()
+        slimmed = 0
+        for snap_id in ids:
+            row = await s.get(VillageSnapshot, snap_id)
+            if isinstance(row.state, dict) and "actors" in row.state:
+                row.state = {"frame": replay_frame(row.state, row.tick)}
+                slimmed += 1
+        return slimmed
 
     async def prune_once(self) -> dict[str, int]:
         if self._live is not None and await self._live():
@@ -422,11 +472,17 @@ class VillagePruner:
         now = self._now()
         out: dict[str, int] = {}
         async with self.sf() as s:
+            out["recaps"] = await self._backfill_recaps(s)
             out["snapshots"], out["replay_frames"] = await self._thin_periodic(s, now)
+            out["slimmed"] = await self._slim_ends(s, now)
             cutoff = now - EVENT_COMMAND_KEEP
             keep = [and_(VillageEvent.session_id == sid, VillageEvent.tick >= lo,
                          VillageEvent.tick <= hi) for sid, lo, hi in await self._clip_windows(s)]
-            stmt = delete(VillageEvent).where(VillageEvent.created_at < cutoff)
+            # a closed session's events stay until its recap is saved
+            unsaved = select(VillageSession.id).where(VillageSession.state == "closed",
+                                                      VillageSession.recap.is_(None))
+            stmt = delete(VillageEvent).where(VillageEvent.created_at < cutoff,
+                                              VillageEvent.session_id.not_in(unsaved))
             if keep:
                 stmt = stmt.where(not_(or_(*keep)))
             out["events"] = (await s.execute(stmt)).rowcount or 0

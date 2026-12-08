@@ -1786,6 +1786,9 @@ class VillageEvent(Base):
     public_text: Mapped[str | None] = mapped_column(String(200), nullable=True)
     data: Mapped[dict] = mapped_column(JSON, default=dict)
     superseded: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # The journal command that emitted it (null for tick/system-step events):
+    # recovery supersedes by command seq too, not only by tick (§3.1).
+    cmd_seq: Mapped[int | None] = mapped_column(_VG_SEQ, nullable=True)
     created_at: Mapped[datetime] = mapped_column(_VG_TS, default=utcnow, index=True)
 
 

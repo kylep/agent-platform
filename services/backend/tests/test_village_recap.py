@@ -389,3 +389,90 @@ async def test_old_closed_sessions_keep_one_replay_frame_a_minute(sf):
     rep = R.build_replay(_session(), [], snaps, [])
     assert {c["id"] for c in rep["frames"][0]["characters"]} == {"pai", "kai"}
     assert rep["approximate"] is False
+
+
+# --- P3 review repairs --------------------------------------------------------------------
+
+async def test_thinning_is_per_kind_so_interleaved_kinds_both_survive(sf):
+    async with sf() as s:
+        s.add(VillageSession(id="i", day="2026-12-07", kind="daily", state="closed"))
+        for i in range(R.THIN_MAX * 4):           # say, chatter, say, chatter...
+            kind = "say" if i % 2 == 0 else "chatter"
+            s.add(VillageEvent(session_id="i", epoch="e", tick=i, kind=kind, actor="pai",
+                               public_text=f"{kind} {i}"))
+        await s.commit()
+        rows = await R.load_story(s, "i")
+    kinds = [r.kind for r in rows]
+    assert kinds.count("say") == R.THIN_MAX and kinds.count("chatter") == R.THIN_MAX
+    assert rows[0].tick == 0                       # the start is kept
+
+
+async def test_the_replay_counts_come_from_the_saved_recap(admin_client, sf):
+    await _seed(sf)
+    async with sf() as s:
+        for i in range(R.THIN_MAX * 3):
+            s.add(VillageEvent(session_id="d1", epoch="e", tick=200 + i, kind="say", actor="pai",
+                               public_text=f"line {i}"))
+        await s.commit()
+    body = (await admin_client.get("/api/village/replay/d1")).json()
+    assert body["recap"]["highlights"]["by_character"]["pai"]["said"] == R.THIN_MAX * 3
+    assert sum(e["kind"] == "say" for e in body["events"]) <= R.THIN_MAX
+
+
+def test_unchanged_objects_are_carried_forward_between_thinned_frames():
+    before, after = _states(close_objs=[_obj("o1")])
+    full = R.replay_frame(after, 300)
+    lean = {k: v for k, v in R.replay_frame(after, 600).items() if k != "objects"}
+    rep = R.build_replay(_session(), [], [_snap(0, "open", before),
+                                          _snap(300, "replay", {"frame": full}),
+                                          _snap(600, "replay", {"frame": lean})], [])
+    assert [o["id"] for o in rep["frames"][2]["objects"]] == ["o1"]
+
+
+async def test_old_ends_keep_only_their_frame_once_the_recap_is_saved(sf):
+    from datetime import timedelta
+    from agentplatform.village.store import VillagePruner
+    from .test_village_pruner import NOW
+    before, after = _states(close_objs=[_obj("o1")])
+    old = NOW - timedelta(days=100)
+    async with sf() as s:
+        s.add(VillageSession(id="o", day="2026-08-01", kind="daily", state="closed"))
+        s.add(VillageSession(id="n", day="2026-08-02", kind="daily", state="closed"))
+        s.add(VillageSnapshot(session_id="o", tick=0, state_hash="a", state=before, kind="open",
+                              created_at=old))
+        s.add(VillageSnapshot(session_id="o", tick=900, state_hash="b", state=after, kind="close",
+                              created_at=old))
+        s.add(VillageSnapshot(session_id="n", tick=1900, state_hash="c", state=after, kind="close",
+                              created_at=old + timedelta(days=1)))     # the newest close: boot's
+        s.add(VillageEvent(session_id="o", epoch="e", tick=100, kind="object_first_ready",
+                           actor="pai", public_text="the footbridge is ready", data={"object": "o1"},
+                           created_at=old))
+        await s.commit()
+    out = await VillagePruner(sf, now=lambda: NOW).prune_once()
+    assert out["recaps"] == 2 and out["slimmed"] == 2 and out["events"] == 1
+    async with sf() as s:
+        o = await R.load_snapshots(s, "o")
+        n = await R.load_snapshots(s, "n")
+        saved = (await s.get(VillageSession, "o")).recap
+    assert all("frame" in x["state"] and "actors" not in x["state"] for x in o)
+    assert "actors" in n[0]["state"]
+    assert saved["since_last_time"]["items"][0]["object"] == "o1"   # built before the events went
+    rep = R.build_replay(_session(), [], o, [], saved=saved)
+    assert rep["new_objects"] == ["o1"] and rep["recap"] == saved
+
+
+async def test_events_stay_while_a_closed_sessions_recap_is_missing(sf, monkeypatch):
+    from datetime import timedelta
+    from agentplatform.village.store import VillagePruner
+    from .test_village_pruner import NOW
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("no recap")
+    monkeypatch.setattr(R, "recap_for", boom)
+    async with sf() as s:
+        s.add(VillageSession(id="u", day="2026-08-01", kind="daily", state="closed"))
+        s.add(VillageEvent(session_id="u", epoch="e", tick=1, kind="say", actor="pai",
+                           public_text="hi", created_at=NOW - timedelta(days=100)))
+        await s.commit()
+    out = await VillagePruner(sf, now=lambda: NOW).prune_once()
+    assert out["recaps"] == 0 and out["events"] == 0

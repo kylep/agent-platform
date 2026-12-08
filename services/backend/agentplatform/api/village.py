@@ -521,7 +521,10 @@ async def get_replay(ref: str, request: Request, include_test: bool = False,
             raise HTTPException(404, "no such session")
         if row.state != "closed":
             raise HTTPException(409, f"the session is {row.state}; a replay needs a closed one")
-        return await recap.replay_for(s, session_out(row))
+        sess = session_out(row)
+        saved = await recap.stored_recap(s, row, sess)
+        await s.commit()          # a recap built on first read is kept
+        return await recap.replay_for(s, sess, saved)
 
 
 @router.get("/api/village/glossary")
