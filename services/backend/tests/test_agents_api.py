@@ -61,9 +61,10 @@ def test_wire_models_cover_every_definition_field():
     assert set(AgentDefIn.model_fields) == set(DEF_FIELDS)
     # The picture rides OUT with the definition but is not part of it (design/23):
     # unversioned like `icon`, it has its own route and never enters a snapshot.
-    assert set(AgentDefOut.model_fields) - set(DEF_FIELDS) == {"image_artifact_id", "face", "system_source", "system_revision"}
+    # `version` is the change-log version read, echoed back to fence stale PUTs.
+    assert set(AgentDefOut.model_fields) - set(DEF_FIELDS) == {"image_artifact_id", "face", "system_source", "system_revision", "version"}
     assert set(AgentSummary.model_fields) - set(DEF_FIELDS) == {
-        "image_artifact_id", "face", "system_source", "system_revision",
+        "image_artifact_id", "face", "system_source", "system_revision", "version",
         "quarantined", "error", "blocked", "blocked_reason", "schedule"}
 
 
@@ -258,6 +259,33 @@ async def test_put_that_changes_nothing_logs_nothing(admin_client, sf):
     current = (await admin_client.get("/api/agents/hello-world")).json()
     assert (await admin_client.put("/api/agents/hello-world", json=current)).status_code == 200
     assert await versions_of(sf, "hello-world") == []
+
+
+async def test_put_from_a_stale_read_is_refused(admin_client, sf):
+    """OPS-73: an admin save built from an old copy replaced the whole
+    definition and silently dropped a cron added since. A PUT that echoes the
+    version it read is refused once that version is no longer current."""
+    stale = (await admin_client.get("/api/agents/hello-world")).json()
+    assert stale["version"] == 0
+    newer = {**stale, "description": "a newer edit"}
+    r = await admin_client.put("/api/agents/hello-world", json=newer)
+    assert r.status_code == 200 and r.json()["version"] == 1
+    r = await admin_client.put("/api/agents/hello-world", json={**stale, "prompt": "clobber"})
+    assert r.status_code == 409 and "changed since version 0" in r.json()["detail"]
+    async with sf() as s:
+        row = await s.get(AgentDef, "hello-world")
+    assert row.description == "a newer edit" and row.prompt != "clobber"
+    # The fresh read carries the current version and saves normally.
+    fresh = (await admin_client.get("/api/agents/hello-world")).json()
+    r = await admin_client.put("/api/agents/hello-world", json={**fresh, "prompt": "ok"})
+    assert r.status_code == 200 and r.json()["version"] == 2
+
+
+async def test_put_without_a_version_is_not_fenced(admin_client):
+    assert (await admin_client.put("/api/agents/hello-world",
+                                   json=a_def("hello-world", description="one"))).status_code == 200
+    assert (await admin_client.put("/api/agents/hello-world",
+                                   json=a_def("hello-world", description="two"))).status_code == 200
 
 
 async def test_put_unknown_agent_404(admin_client):

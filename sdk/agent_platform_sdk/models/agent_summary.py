@@ -65,6 +65,7 @@ class AgentSummary:
             system_source (None | str | Unset):
             timeout_seconds (int | Unset):  Default: 1800.
             transcript_retention_days (int | None | Unset):
+            version (int | None | Unset):
     """
 
     face: RelayFace
@@ -105,6 +106,7 @@ class AgentSummary:
     system_source: None | str | Unset = UNSET
     timeout_seconds: int | Unset = 1800
     transcript_retention_days: int | None | Unset = UNSET
+    version: int | None | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -228,6 +230,12 @@ class AgentSummary:
         else:
             transcript_retention_days = self.transcript_retention_days
 
+        version: int | None | Unset
+        if isinstance(self.version, Unset):
+            version = UNSET
+        else:
+            version = self.version
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -308,6 +316,8 @@ class AgentSummary:
             field_dict["timeout_seconds"] = timeout_seconds
         if transcript_retention_days is not UNSET:
             field_dict["transcript_retention_days"] = transcript_retention_days
+        if version is not UNSET:
+            field_dict["version"] = version
 
         return field_dict
 
@@ -458,6 +468,15 @@ class AgentSummary:
             d.pop("transcript_retention_days", UNSET)
         )
 
+        def _parse_version(data: object) -> int | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(int | None | Unset, data)
+
+        version = _parse_version(d.pop("version", UNSET))
+
         agent_summary = cls(
             face=face,
             name=name,
@@ -497,6 +516,7 @@ class AgentSummary:
             system_source=system_source,
             timeout_seconds=timeout_seconds,
             transcript_retention_days=transcript_retention_days,
+            version=version,
         )
 
         agent_summary.additional_properties = d

@@ -523,15 +523,24 @@ def _with_face(payload: dict, row: AgentDef, faces: dict[str, dict]) -> dict:
     return {**payload, "image_artifact_id": row.image_artifact_id, "face": faces[row.name]}
 
 
+async def _current_version(session, name: str) -> int:
+    from sqlalchemy import func
+    return (await session.execute(select(func.max(AgentVersion.version)).where(
+        AgentVersion.agent == name))).scalar() or 0
+
+
 async def _annotated(session, row: AgentDef) -> dict:
-    """One row as the API returns it, `secret_set` and the face included."""
+    """One row as the API returns it, `secret_set`, the face and the current
+    change-log version included."""
     from agentplatform import webhooksecrets
     from agentplatform.relay_store import faces_for
-    return _with_face(
+    out = _with_face(
         _with_secret_state({**_payload(row), "system_source": row.system_source,
                             "system_revision": row.system_revision},
                            await webhooksecrets.paths_with_secrets(session, row.name)),
         row, await faces_for(session, {row.name}))
+    out["version"] = await _current_version(session, row.name)
+    return out
 
 
 async def _prune_webhook_secrets(session, model: AgentDefModel) -> None:
@@ -812,6 +821,14 @@ async def update_agent(request: Request, name: str, body: AgentDefIn,
         # may not touch this agent learns nothing from its definition's errors.
         scope.guard_target(row)
         scope.authorize_kyle_only(row.platform_tools, body.platform_tools)
+        base = body._base_version
+        if base is not None:
+            current = await _current_version(s, name)
+            if base != current:
+                # The whole definition is replaced, so a save built from an
+                # older read would silently undo every change made since.
+                raise HTTPException(409, f"agent {name!r} changed since version {base} "
+                                         f"(now {current}); reload it and reapply your edit")
         data = body.model_dump()
         if await _hides_play(request):   # a reader saw "(village only)": writing it back keeps the real section
             from agentplatform.api.agent_self import unredact_play_section

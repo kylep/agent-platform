@@ -16,7 +16,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from agentplatform import agentdefs, webhooksecrets
 
@@ -93,12 +93,25 @@ class AgentDefIn(BaseModel):
     # input at all (a test pins `AgentDefIn` to DEF_FIELDS): the image route
     # is the only way to change the picture, and nothing echoed here can reach
     # the column or a snapshot.
-    @model_validator(mode="before")
+    #
+    # `version` is read-only too, but it is not thrown away: it is the change-
+    # log version the caller read, so the update route can refuse a save made
+    # from a copy that has since been superseded (a stale whole-definition PUT
+    # silently dropped Olu's Sunday cron on 2026-12-03, OPS-73). A caller that
+    # sends no version is not checked, for older clients.
+    _base_version: int | None = PrivateAttr(default=None)
+
+    @model_validator(mode="wrap")
     @classmethod
-    def _drop_read_only(cls, data):
+    def _drop_read_only(cls, data, handler):
+        base = None
         if isinstance(data, dict):
-            return {k: v for k, v in data.items() if k not in ("image_artifact_id", "face", "system_source", "system_revision")}
-        return data
+            base = data.get("version")
+            data = {k: v for k, v in data.items()
+                    if k not in ("image_artifact_id", "face", "system_source", "system_revision", "version")}
+        model = handler(data)
+        model._base_version = base if isinstance(base, int) and not isinstance(base, bool) else None
+        return model
 
     # Ignored on update: the path identifies the agent, so a payload can never
     # rename or retarget one.
@@ -226,6 +239,10 @@ class AgentDefOut(BaseModel):
     system_revision: str | None = None
     image_artifact_id: str | None = None
     face: RelayFace
+    # The newest change-log version on a single-agent read or write; send it
+    # back on PUT to have a save from a stale copy refused with 409. Listings
+    # leave it null.
+    version: int | None = None
 
 
 class AgentSummary(AgentDefOut):
@@ -508,6 +525,10 @@ class ToolMetrics(BaseModel):
     errors: int
     avg_latency_ms: float
     recent_denials: list[ToolDenialSample] = Field(default_factory=list)
+    # The tools that change what an agent is or may do (agents_edit,
+    # agents_grant, agent_self): the newest calls of any outcome, so a reader
+    # can tell who changed a definition and whether it was a read or a write.
+    recent_calls: list[ToolDenialSample] = Field(default_factory=list)
 
 
 # --- help --------------------------------------------------------------------
