@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from io import BytesIO
 from typing import Any, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
 from .. import types
+from ..types import File
 
 T = TypeVar("T", bound="BodyInspectImport")
 
@@ -15,16 +17,16 @@ T = TypeVar("T", bound="BodyInspectImport")
 class BodyInspectImport:
     """
     Attributes:
-        file (str):
+        file (File):
         identity (str):
     """
 
-    file: str
+    file: File
     identity: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        file = self.file
+        file = self.file.to_tuple()
 
         identity = self.identity
 
@@ -42,7 +44,7 @@ class BodyInspectImport:
     def to_multipart(self) -> types.RequestFiles:
         files: types.RequestFiles = []
 
-        files.append(("file", (None, str(self.file).encode(), "text/plain")))
+        files.append(("file", self.file.to_tuple()))
 
         files.append(("identity", (None, str(self.identity).encode(), "text/plain")))
 
@@ -54,7 +56,7 @@ class BodyInspectImport:
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         d = dict(src_dict)
-        file = d.pop("file")
+        file = File(payload=BytesIO(d.pop("file")))
 
         identity = d.pop("identity")
 
