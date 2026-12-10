@@ -414,8 +414,13 @@ def _write_codex_config(dev: bool, instructions: str = "",
                   f'{json.dumps(str(Path.home() / ".agents" / "skills"))} = "read"',
                   '', '[permissions.agent-platform.filesystem.":workspace_roots"]',
                   f'"." = {json.dumps("write" if dev else "read")}']
+    # Codex's ChatGPT apps and plugins (the `codex_apps` MCP server: Gmail,
+    # GitHub, Drive, Calendar...) act on whatever account the login belongs
+    # to, and the proxy logs every run in as the operator. No platform grant
+    # covers them, so no run gets them, dev included (GEN-13).
+    lines += ['', '[features]', 'apps = false', 'plugins = false']
     if not dev:
-        lines += ['', '[features]', 'shell_tool = false']
+        lines.append('shell_tool = false')
     lines += ['', '[shell_environment_policy]', 'inherit = "core"', '',
               '[shell_environment_policy.filters]', '"AP_*" = "exclude"',
               '"*TOKEN*" = "exclude"', '"*SECRET*" = "exclude"',
@@ -634,6 +639,11 @@ def _render_agent_md(d: dict, dev: bool = False) -> str:
     # file leaves it off, since no server will be there to enable.
     playwright = PLAYWRIGHT_GRANT in tools
     tools = [t for t in tools if t != PLAYWRIGHT_GRANT]
+    if not dev:
+        # --disallowedTools removes these anyway; leaving them off the file
+        # keeps the Agent tool from advertising this agent as a sub-agent
+        # type that holds a shell (GEN-13).
+        tools = [t for t in tools if t not in _SENSITIVE_TOOLS]
     if dev:
         tools = [*_DEV_SHELL_TOOLS, *(t for t in tools if t not in _DEV_SHELL_TOOLS)]
         if playwright:

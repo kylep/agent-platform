@@ -221,6 +221,7 @@ def test_codex_non_dev_run_has_no_shell_or_patch_tool(tmp_path, monkeypatch, pro
     monkeypatch.setenv("AP_CODEX_PROXY_URL", proxy)
     config = tomllib.loads(runner._write_codex_config(False).read_text())
     assert config["features"]["shell_tool"] is False
+    assert config["features"]["apps"] is False and config["features"]["plugins"] is False
     catalog = json.loads(Path(config["model_catalog_json"]).read_text())
     assert catalog["models"]
     assert all(m["apply_patch_tool_type"] is None for m in catalog["models"])
@@ -232,7 +233,7 @@ def test_codex_dev_run_keeps_shell_and_patch_tool(tmp_path, monkeypatch, proxy):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("AP_CODEX_PROXY_URL", proxy)
     config = tomllib.loads(runner._write_codex_config(True).read_text())
-    assert "features" not in config and "model_catalog_json" not in config
+    assert "shell_tool" not in config["features"] and "model_catalog_json" not in config
 
 
 @pytest.mark.parametrize("dev", [False, True])
@@ -470,8 +471,8 @@ def test_a_fetched_grant_is_filtered_the_same_way_a_file_one_was(tmp_path, monke
         name="twin", prompt="body", harness_tools=["WebFetch", "Bash"],
         platform_tools=["mcp__platform__runs_read"]))
     runner._install_agent("twin")
-    assert runner._agent_tools("twin") == ["WebFetch", "Bash",
-                                           "mcp__platform__runs_read"]
+    # The file leaves a blocked grant off (GEN-13); the flags still deny it.
+    assert runner._agent_tools("twin") == ["WebFetch", "mcp__platform__runs_read"]
     args = runner._permission_args(agent="twin")
     allowed = args[args.index("--allowedTools") + 1:args.index("--disallowedTools")]
     assert allowed == ["WebFetch", "mcp__platform__runs_read"]
@@ -1505,3 +1506,24 @@ def test_a_full_set_of_long_emoji_commitments_fits_the_argument_budget():
     block = runner._commitments_block({"open_commitments": items})
     assert len(block.encode()) < 40 * 1024
     assert len(json.loads(block.splitlines()[-2])) == 20
+
+
+@pytest.mark.parametrize("proxy", ["", "http://codex-proxy"])
+def test_codex_dev_run_gets_no_chatgpt_apps_either(tmp_path, monkeypatch, proxy):
+    """GEN-13: the codex_apps connectors act on the operator's accounts."""
+    import tomllib
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AP_CODEX_PROXY_URL", proxy)
+    config = tomllib.loads(runner._write_codex_config(True).read_text())
+    assert config["features"] == {"apps": False, "plugins": False}
+
+
+def test_non_dev_render_leaves_the_blocked_tools_off_the_tools_line():
+    """GEN-13: a persona granted Bash/Read/Write/Edit must not be advertised
+    as a sub-agent type holding them; --disallowedTools blocks them anyway."""
+    d = {"name": "olu", "description": "Explorer", "prompt": "hi",
+         "harness_tools": ["Bash", "Edit", "WebSearch", "Read", "Write", "NotebookEdit", "Grep"],
+         "platform_tools": ["mcp__platform__memory"]}
+    line = next(ln for ln in runner._render_agent_md(d).splitlines() if ln.startswith("tools:"))
+    assert line == "tools: WebSearch, Grep, mcp__platform__memory"
+    assert "Bash" in runner._render_agent_md(d, dev=True)
