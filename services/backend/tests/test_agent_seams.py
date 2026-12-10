@@ -300,10 +300,11 @@ async def test_a_rows_grants_survive_the_launcher_the_api_and_the_runner(
     # The rendered file is the row: its identity (the CLI's required `name` and
     # `description` — without the latter it skips the file and the run dies on
     # "agent not found"), its grants in the row's order, and nothing the
-    # payload carries that is not one of those.
+    # payload carries that is not one of those. A blocked grant (`Bash`) is
+    # left off the file so no sub-agent type advertises it (GEN-13).
     assert installed == ("---\nname: newsy\n"
                          'description: "Gathers the day\'s news."\n'
-                         f"tools: WebSearch, WebFetch, Bash, {MEMORY}\n"
+                         f"tools: WebSearch, WebFetch, {MEMORY}\n"
                          "---\n\nYou are newsy.\n")
     deny_at = args.index("--disallowedTools")
     allowed = args[args.index("--allowedTools") + 1:deny_at]
