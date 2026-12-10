@@ -80,15 +80,31 @@ def test_bidi_and_stray_joiners_still_go():
 
 
 def test_detection_is_linear():
+    """Work must grow linearly with input. Asserted as a ratio (4x the input
+    takes under 9x the time, best of 3) so CPU contention cannot fail it;
+    linear is about 4x, quadratic about 16x. A loose ceiling bounds a hang."""
     import time
-    for evil in ("a." * 20000, "a" * 40000, ". " * 20000, "[." * 20000, "a-" * 20000):
-        t0 = time.perf_counter()
-        tg.has_link(evil)
-        assert time.perf_counter() - t0 < 0.2, evil[:6]
-        t0 = time.perf_counter()
+
+    def best(fn, text):
+        runs = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            fn(text)
+            runs.append(time.perf_counter() - t0)
+        return min(runs)
+
+    def guard(text):
         with pytest.raises(tg.TextRefused):
-            tg.guard(evil, cap=140)
-        assert time.perf_counter() - t0 < 0.2, evil[:6]
+            tg.guard(text, cap=140)
+
+    for unit in ("a.", "a", ". ", "[.", "a-"):
+        small = unit * (5000 if len(unit) == 2 else 10000)
+        big = small * 4
+        for fn in (tg.has_link, guard):
+            t_small, t_big = best(fn, small), best(fn, big)
+            assert t_big < 5, unit
+            assert t_big < 9 * max(t_small, 0.002), (
+                f"{unit!r}: 4x input took {t_big:.3f}s vs {t_small:.3f}s")
 
 
 def test_caps_hold_after_normalising_and_lines_are_one_line():

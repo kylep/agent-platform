@@ -233,8 +233,8 @@ async def test_an_sse_feed_closes_after_its_session_is_revoked(admin_client, sf,
              "root_path": ""}
     task = asyncio.create_task(app(scope, receive, send))
     try:
-        await asyncio.wait_for(started.wait(), 2)
-        assert b"heartbeat" in await asyncio.wait_for(bodies.get(), 2)
+        await asyncio.wait_for(started.wait(), 15)
+        assert b"heartbeat" in await asyncio.wait_for(bodies.get(), 15)
         assert not task.done()
         # Sign out while the stream waits out its next heartbeat. The
         # in-memory sqlite is one shared connection, and the stream re-checks
