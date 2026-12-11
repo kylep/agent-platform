@@ -698,5 +698,51 @@ async def test_a_failed_refresh_answers_the_stale_reading_and_says_so(admin_clie
     app.state.settings.claude_proxy_url = PROXY
     app.state.quota_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     body = await _ok(admin_client)
-    assert (body["ok"], body["five_hour_pct"], body["stale"]) == (False, 92, True)
-    assert body["reason"].startswith("the 5-hour window is at 92%")
+    # OPS-75: the 92% was read in a 5-hour window that has since reset, so it
+    # is reported (and marked stale) but no longer refuses the caller.
+    assert (body["ok"], body["five_hour_pct"], body["stale"]) == (True, 92, True)
+    assert "5-hour figure (92%) is from a window that has since reset" in body["reason"]
+
+
+def _unreachable_proxy(client) -> None:
+    async def handler(request):
+        raise httpx.ConnectError("nope")
+
+    app = client._transport.app
+    app.state.settings.claude_proxy_url = PROXY
+    app.state.quota_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+async def test_a_stale_reading_still_refuses_on_a_window_that_has_not_reset(admin_client):
+    """OPS-75 skips only the window that turned over: the 7-day figure of the
+    same stale reading is still current, and over its limit it still says no."""
+    await _observe(admin_client, gate_headers(five="0.92", seven="0.81",
+                                              **{H_5H_RESET: _epoch(-1)}))
+    _unreachable_proxy(admin_client)
+    body = await _ok(admin_client)
+    assert (body["ok"], body["stale"]) == (False, True)
+    assert body["reason"] == "the 7-day window is at 81%, over its 50% limit"
+
+
+async def test_a_stale_seven_day_figure_past_its_reset_is_not_gated_on(admin_client):
+    """Olu's 2026-12-04 case: a 7-day reading from before the weekly reset."""
+    await _observe(admin_client, gate_headers(five="0.10", seven="0.83",
+                                              **{H_7D_RESET: _epoch(-1)}))
+    _unreachable_proxy(admin_client)
+    body = await _ok(admin_client)
+    assert (body["ok"], body["seven_day_pct"], body["stale"]) == (True, 83, True)
+    assert "7-day figure (83%) is from a window that has since reset" in body["reason"]
+
+
+def test_gate_skips_only_a_window_whose_reset_has_passed():
+    from datetime import datetime, timezone
+    from agentplatform.api.quota import gate
+    now = datetime(2026, 12, 8, 22, 2, tzinfo=timezone.utc)
+    snap = {"five_hour": {"utilization": 0.88, "resets_at": "2026-12-08T19:30:00+00:00"},
+            "seven_day": {"utilization": 0.43, "resets_at": "2026-12-12T00:00:00+00:00"},
+            "stale": True}
+    body = gate(snap, 80, 90, now=now)
+    assert (body["ok"], body["five_hour_pct"], body["seven_day_pct"]) == (True, 88, 43)
+    # Before the reset the same figure still refuses.
+    early = gate(snap, 80, 90, now=datetime(2026, 12, 8, 19, 0, tzinfo=timezone.utc))
+    assert (early["ok"], early["reason"]) == (False, "the 5-hour window is at 88%, over its 80% limit")
