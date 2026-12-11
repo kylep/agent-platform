@@ -35,6 +35,7 @@ import hashlib
 import hmac
 import json
 import logging
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -210,27 +211,58 @@ async def _thresholds(request: Request) -> tuple[int, int, str]:
             "codex" if runtime == "codex" else "claude")
 
 
-def gate(snapshot: dict, max_5h: int, max_7d: int, provider: str = "claude") -> dict:
+def _has_reset(window: dict, now) -> bool:
+    """Whether the window this figure was read in has already ended. A stale
+    reading can survive a refresh (the no-headers fallback starts a probe run
+    and does not wait for it), and its percentage then describes a window that
+    no longer exists — not one to gate on (OPS-75)."""
+    raw = window.get("resets_at")
+    if not raw:
+        return False
+    try:
+        resets = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if resets.tzinfo is None:
+        resets = resets.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now > resets
+
+
+def gate(snapshot: dict, max_5h: int, max_7d: int, provider: str = "claude",
+         now=None) -> dict:
     """The decision, from a serialized snapshot and two limits. Pure, so the
     same rule can be pinned without a request.
 
     Compared on the ROUNDED percent the answer reports, not the fraction under
     it: a model that reads "80%" beside "80" and gets "no" would be right to
     distrust the field. Above the limit fails, at it passes. A window with no
-    reading fails closed — there is nothing to be under."""
-    pcts = tuple(None if u is None else _percent(u)
-                 for u in (snapshot["five_hour"]["utilization"],
-                           snapshot["seven_day"]["utilization"]))
+    reading fails closed — there is nothing to be under. A window whose reset
+    time has passed since the reading is reported as read but not gated on:
+    its usage restarted, and the figure is of the window before (OPS-75)."""
+    now = now or utcnow()
+    windows = (("5-hour", snapshot["five_hour"], max_5h),
+               ("7-day", snapshot["seven_day"], max_7d))
+    pcts = tuple(None if w["utilization"] is None else _percent(w["utilization"])
+                 for _, w, _ in windows)
     answer = {"five_hour_pct": pcts[0], "seven_day_pct": pcts[1],
               "five_hour_max_pct": max_5h, "seven_day_max_pct": max_7d,
               "stale": snapshot["stale"], "provider": provider}
     if all(p is None for p in pcts) or (provider == "claude" and None in pcts):
         return {"ok": False, "reason": "no reading yet", **answer}
-    over = [f"the {label} window is at {pct}%, over its {limit}% limit"
-            for label, pct, limit in (("5-hour", pcts[0], max_5h),
-                                      ("7-day", pcts[1], max_7d))
-            if pct is not None and pct > limit]
-    return {"ok": not over, "reason": ", and ".join(over) or "ok", **answer}
+    over, reset = [], []
+    for (label, window, limit), pct in zip(windows, pcts):
+        if pct is None:
+            continue
+        if _has_reset(window, now):
+            reset.append(f"the {label} figure ({pct}%) is from a window that has "
+                         "since reset, so it is not gated on")
+        elif pct > limit:
+            over.append(f"the {label} window is at {pct}%, over its {limit}% limit")
+    if over:
+        return {"ok": False, "reason": ", and ".join(over), **answer}
+    return {"ok": True, "reason": "; ".join(["ok", *reset]), **answer}
 
 
 # The request and response shapes, declared for the SPEC by hand.
