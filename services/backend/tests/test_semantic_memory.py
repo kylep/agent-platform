@@ -152,3 +152,47 @@ async def test_query_budget_exposes_loss_of_a_late_information_need(sf):
     refs,status=await semantic.prepare(sf,Settings(),'query-budget',verbose)
     assert not refs  # documented prefix preprocessing, never an absence proof
     assert status['query']=={'input_utf8_bytes':len(verbose.encode()),'used_utf8_bytes':1024,'truncated':True}
+
+
+# OPS-71, policy v3: the lexical anchor.
+
+def test_fuse_keeps_a_quoted_notes_lexical_rank_one_in_a_short_result():
+    # 'quoted' is lexical rank 1 and absent from the semantic list; 20 other
+    # notes are in both lists. Plain RRF puts it below all of them.
+    both = [f'b{i:02d}' for i in range(20)]
+    lexical = ['quoted'] + both[:19]
+    vectors = list(both)
+    order, scores = semantic.fuse(lexical, vectors)
+    assert order.index('quoted') >= 5  # the v2 failure: out of a five-row read
+    order, _ = semantic.fuse(lexical, vectors, anchor='quoted')
+    assert order[0] == 'quoted'
+    # Only the anchor moves: the rest keep their RRF order.
+    plain, _ = semantic.fuse(lexical, vectors)
+    assert order[1:] == [m for m in plain if m != 'quoted'][:19]
+
+
+def test_fuse_keeps_exact_key_hits_ahead_of_the_anchor():
+    order, _ = semantic.fuse(['anchor', 'exact', 'x'], ['x', 'exact'],
+                                    exact={'exact'}, anchor='anchor')
+    assert order[:2] == ['exact', 'anchor']
+
+
+async def test_prepare_anchors_only_a_lexical_top_note_with_every_query_term(sf, monkeypatch):
+    async with sf() as s:
+        s.add_all([Memory(id='full', agent='anchor', content='amber lantern meadow ledger entry'),
+                   Memory(id='part', agent='anchor', content='amber lantern only'),
+                   Memory(id='part2', agent='anchor', content='amber ledger only')])
+        await s.commit()
+    seen = {}
+    real = semantic.fuse
+    def spy(lexical, sem, exact=(), anchor=None, top=20):
+        seen['anchor'] = anchor
+        return real(lexical, sem, exact, anchor, top)
+    monkeypatch.setattr(semantic, 'fuse', spy)
+    refs, status = await semantic.prepare(sf, Settings(), 'anchor', 'amber lantern meadow ledger')
+    assert status['policy'] == 'hybrid-rrf60-idf-v3'
+    assert refs[0]['id'] == 'full' and seen['anchor'] == 'full'
+    # No note holds every term: no anchor, and the lexical-only order is unchanged.
+    refs, _ = await semantic.prepare(sf, Settings(), 'anchor', 'amber lantern ledger meadow quartz')
+    assert seen['anchor'] is None
+    assert refs[0]['id'] == 'full'

@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 import httpx
 from sqlalchemy import case, func, literal, or_, select, text
 from agentplatform.db import Memory
@@ -171,9 +172,10 @@ async def prepare(sf, settings, agent, query, team_id=None, project_id=None):
     """Return ranked revision references, never a privileged cached source payload.
 
     RRF k=60 over IDF-weighted lexical coverage and cosine ranks (20 each).
-    Exact full key first. Startup mandatory pins are applied by capture later.
+    Exact full key first, then the lexical anchor (see `fuse`). Startup
+    mandatory pins are applied by capture later.
     """
-    status = {'policy': 'hybrid-rrf60-idf-v2', 'preprocessing': PREPROCESS,
+    status = {'policy': 'hybrid-rrf60-idf-v3', 'preprocessing': PREPROCESS,
               'model': MODEL, 'artifact': ARTIFACT, 'generation': GENERATION,
               'state': 'lexical', 'reason': 'disabled',
               'relevance': {'state': 'unassessed', 'reason': 'no_validated_abstention_policy'}}
@@ -228,12 +230,16 @@ async def prepare(sf, settings, agent, query, team_id=None, project_id=None):
             status.update(state='hybrid', reason='')
         except (httpx.HTTPError, TimeoutError, ValueError, RuntimeError):
             status.update(state='degraded', reason='embedding_unavailable_or_incompatible')
-    scores, hashes = {}, {}
-    for ranking in [[(m.id, source_hash(m)) for m in lexical], semantic]:
-        for rank, (mid, revision) in enumerate(ranking, 1):
-            scores[mid] = scores.get(mid, 0) + 1 / (60 + rank)
-            hashes[mid] = revision
+    hashes = {}
+    for mid, revision in [(m.id, source_hash(m)) for m in lexical] + semantic:
+        hashes[mid] = revision
     exact = {m.id for m in lexical if m.key == query}
+    anchor = None
+    if lexical and terms and lexical[0].id not in exact:
+        text_ = (lexical[0].content or '') + '\n' + (lexical[0].key or '')
+        if all(re.search(re.escape(t), text_, re.IGNORECASE) for t in terms):
+            anchor = lexical[0].id
+    order, scores = fuse([m.id for m in lexical], [mid for mid, _ in semantic], exact, anchor)
     hints = {m.id: {'match_start': lexical_start(m.content, terms, weights),
                     'match_terms': terms, 'match_weights': weights} for m in lexical}
     for m in lexical:
@@ -260,8 +266,26 @@ async def prepare(sf, settings, agent, query, team_id=None, project_id=None):
                    'semantic_rank': next((i for i, pair in enumerate(semantic, 1) if pair[0] == mid), None),
                    'rrf_score': scores[mid]} for mid in scores}
     status.update(lexical_candidates=len(lexical), semantic_candidates=len(semantic))
-    return [{'id': mid, 'source_hash': hashes[mid], **hints.get(mid, {}), **ranks[mid]} for mid in sorted(scores,
-        key=lambda mid: (mid not in exact, -scores[mid], mid))[:20]], status
+    return [{'id': mid, 'source_hash': hashes[mid], **hints.get(mid, {}), **ranks[mid]}
+            for mid in order], status
+
+
+def fuse(lexical, semantic, exact=(), anchor=None, top=20):
+    """Policy v3 order: RRF k=60 over the two rankings; exact full-key hits
+    first, then the anchor, then the rest by score.
+
+    The anchor is the lexical rank-1 note when it contains every query term
+    (OPS-71). Without it, a note matched only by words scores at most 1/61,
+    below any note present in both lists (at least 2/80), so a quoted
+    sentence's own note could fall out of a short result. Only that one note
+    moves; every other note keeps its RRF order.
+    """
+    scores = {}
+    for ranking in (lexical, semantic):
+        for rank, mid in enumerate(ranking, 1):
+            scores[mid] = scores.get(mid, 0) + 1 / (60 + rank)
+    order = sorted(scores, key=lambda mid: (mid not in exact, mid != anchor, -scores[mid], mid))
+    return order[:top], scores
 
 
 async def resolve(session, agent, references):
