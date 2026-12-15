@@ -163,6 +163,18 @@ prefix follows the agent, so a `QA-n` ticket the coder works is on `coder/`).
 One branch per ticket, so a second run on the same ticket fetches the branch,
 adds commits, and updates the same PR.
 
+**QA runs without a ticket** share a pending review. Before checkout and
+again before publishing, the API looks for the newest open QA bot PR from
+a `qa/run-<id>` branch in this repository targeting the configured base.
+The runner measures the clean base and fetches the pending branch separately.
+QA checks its diff, reports repeat failures on the existing ticket, and files
+unrelated findings separately. A revision merges the pending tip into the
+checkout before adding commits. The API requires both the current base and
+the previous tip in the new history. If the review changes while QA works,
+the branch or ancestry check can refuse the publish. After closure, the
+next run gets a fresh branch. QA must preserve performance budgets and
+isolate contention when investigating flaky timing checks.
+
 **A merged PR closes its ticket.** The dispatcher reads the recently closed
 PRs every five minutes; one that merged into `main` from a `coder/<key>` or
 `qa/<key>` branch moves that ticket to `done` (actor `system:github`), however

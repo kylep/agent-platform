@@ -93,6 +93,23 @@ def test_prepare_new_branch_clones_and_checks_out(remote):
     assert "No pull request is open" in block
 
 
+def test_qa_nightly_measures_main_and_fetches_pending_work_for_revision(remote):
+    branch = "qa/run-123456789abc"
+    _push_branch(remote, branch)
+    repo = remote["ws"] / "repo"
+    wb = _wb(branch=branch, ticket_key=None, existing=True,
+             open_pr={"number": 91, "url": "https://example.invalid/pull/91"})
+    env = _env(remote, AP_AGENT="qa")
+    block = workbench.prepare(repo, wb, env)
+    assert "Never raise a performance limit" in block
+    assert f"git diff origin/main...origin/{branch}" in block
+    assert not (repo / "feature.txt").exists()
+    assert workbench.finalize(repo, wb, env, "RID", None)["reason"] == "no changes"
+    _git(repo, "merge", "--no-edit", f"origin/{branch}")
+    assert (repo / "feature.txt").read_text() == "remote work\n"
+    assert _git(repo, "branch", "--show-current").strip() == branch
+
+
 def test_prepare_existing_branch_has_the_remote_commit(remote):
     _push_branch(remote, "coder/eng-12")
     repo = remote["ws"] / "repo"

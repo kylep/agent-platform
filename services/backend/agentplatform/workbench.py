@@ -132,6 +132,23 @@ def branch_for(run, ticket, *, prefix: str | None = None) -> str:
     return name
 
 
+def publish_branch(run, ticket, gh, base: str) -> str:
+    """Resolve at prepare AND publish. If a review opens or closes mid-run,
+    the bundle's single-ref check prevents redirecting work to another branch.
+    Only a platform QA bot branch in this repo can be resumed, never a fork.
+    """
+    if run.agent == "qa" and ticket is None and gh is not None:
+        for pr in gh.open_pulls_for_base(base):
+            head = pr["head"]
+            branch = head["ref"]
+            if (re.fullmatch(r"qa/run-[0-9a-f]{12}", branch)
+                    and (head.get("repo") or {}).get("full_name") == gh.repo
+                    and (pr.get("user") or {}).get("type") == "Bot"
+                    and agent_from_body(pr.get("body")) == "qa"):
+                return branch
+    return branch_for(run, ticket)
+
+
 def ticket_key_of(branch: str) -> str | None:
     """`coder/eng-12` → `ENG-12`; None for a branch that is not a ticket's."""
     _, _, tail = branch.partition("/")
@@ -139,11 +156,11 @@ def ticket_key_of(branch: str) -> str | None:
     return m.group(0) if m else None
 
 
-def workbench_view(run, ticket, existing: bool, open_pr: dict | None, *,
+def workbench_view(branch: str, ticket, existing: bool, open_pr: dict | None, *,
                    base: str = "main", remote_url: str | None = None) -> dict:
     """The `GET /api/runs/{id}/workbench` body — the facts the runner's prepare
     step and its `<workbench>` block are built from, and nothing free-text."""
-    return {"branch": branch_for(run, ticket), "base": base, "remote_url": remote_url or None,
+    return {"branch": branch, "base": base, "remote_url": remote_url or None,
             "ticket_key": ticket.key if ticket is not None else None,
             "existing": bool(existing),
             "open_pr": ({"number": int(open_pr["number"]), "url": str(open_pr["html_url"])}
@@ -480,6 +497,10 @@ def _land(settings, github_app_token, gh_client, *, agent: str, run, ticket, bra
             return _Landed(changes, commits, True, gh_client.find_open_pull_request(branch),
                            None, verdict.tests_removed, verdict.test_lines_removed)
 
+        resuming = agent == "qa" and ticket is None and branch != branch_for(run, ticket)
+        if resuming and (not remote_tip or not gh_client.find_open_pull_request(branch)):
+            raise PublishRefused(409, "pending QA review changed during publish; retry on a fresh checkout")
+
         # No `+`: a branch that moved between the clone and here is refused,
         # never overwritten.
         r = subprocess.run(["git", "-C", str(repo), "push", "origin",
@@ -495,6 +516,8 @@ def _land(settings, github_app_token, gh_client, *, agent: str, run, ticket, bra
                        test_lines_removed=verdict.test_lines_removed, verify=verify,
                        notes=notes)
         pr = gh_client.find_open_pull_request(branch)
+        if resuming and pr is None:
+            raise PublishRefused(409, "QA review closed during push; no replacement PR opened")
         if pr is not None:
             pr = gh_client.update_pull_request(pr["number"], title=title, body=body) or pr
         else:
@@ -658,7 +681,9 @@ async def publish(session_factory, producer, settings, github_app_token, gh_clie
     """The publish, start to finish, one at a time per run. Raises
     `PublishRefused` — after the ⛔ card and the `refused` envelope — when
     nothing may land."""
-    async with _serialised(run.id):
+    # Two fresh nightly runs must not both observe an empty review queue.
+    key = "qa:unticketed" if run.agent == "qa" and not run.ticket_id else run.id
+    async with _serialised(key):
         return await _publish(session_factory, producer, settings, github_app_token,
                               gh_client, run=run, agent_def=agent_def, bundle=bundle,
                               head_sha=head_sha, base_sha=base_sha, verify=verify,
@@ -671,7 +696,7 @@ async def _publish(session_factory, producer, settings, github_app_token, gh_cli
     agent = run.agent
     async with session_factory() as s:
         ticket = await s.get(Ticket, run.ticket_id) if run.ticket_id else None
-    branch = branch_for(run, ticket)
+    branch = await asyncio.to_thread(publish_branch, run, ticket, gh_client, settings.default_branch)
     verify_rec = normalise_verify(verify)
     notes = clean_notes(notes_md)
     try:

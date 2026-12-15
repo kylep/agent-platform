@@ -751,12 +751,12 @@ async def get_workbench(run_id: str, request: Request):
     publish nonce."""
     run, ticket, _ = await _dev_run_or_403(request, run_id)
     settings = request.app.state.settings
-    branch = workbench.branch_for(run, ticket)
+    gh = await _gh_client(request)
+    branch = await asyncio.to_thread(workbench.publish_branch, run, ticket, gh, settings.default_branch)
     existing = await asyncio.to_thread(workbench.remote_branch_exists,
                                        settings.git_remote_url, branch)
-    gh = await _gh_client(request)
     open_pr = await asyncio.to_thread(gh.find_open_pull_request, branch) if gh else None
-    view = workbench.workbench_view(run, ticket, existing, open_pr,
+    view = workbench.workbench_view(branch, ticket, existing, open_pr,
                                     base=settings.default_branch,
                                     remote_url=settings.git_remote_url or None)
     return {**view, "publish_nonce": await _mint_nonce(request, run_id)}

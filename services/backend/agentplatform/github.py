@@ -62,6 +62,18 @@ class GitHubClient:
         return self._send(self.build_request(
             "GET", f"/pulls?state={state}&sort={sort}&direction=desc&per_page={per_page}"))
 
+    def open_pulls_for_base(self, base: str):
+        """Iterate past the first page even when newer unrelated PRs fill it."""
+        from urllib.parse import urlencode
+        page = 1
+        while True:
+            query = urlencode(dict(state="open", base=base, per_page=100, page=page))
+            rows = self._send(self.build_request("GET", f"/pulls?{query}"))
+            yield from rows
+            if len(rows) < 100:
+                break
+            page += 1
+
     def find_open_pull_request(self, head_branch: str) -> dict | None:
         owner = self.repo.split("/")[0]
         res = self._send(self.build_request(

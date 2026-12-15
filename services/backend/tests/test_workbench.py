@@ -21,6 +21,7 @@ import yaml
 from sqlalchemy import select
 
 from agentplatform import workbench
+from agentplatform.authority import current_generation
 from agentplatform.workbench import (_verify_phrase, _verify_section, failing_suites,
                                      normalise_verify, verify_failure)
 from agentplatform.api import runs as runs_api
@@ -120,6 +121,11 @@ class FakeGitHubClient:
         self.auto_merge_error: Exception | None = None
         self._next = 100
 
+    repo = "o/r"
+
+    def open_pulls_for_base(self, base):
+        return (pr for pr in self.prs.values() if pr["base"]["ref"] == base)
+
     def find_open_pull_request(self, head_branch):
         self.calls.append(("find", head_branch))
         return self.prs.get(head_branch)
@@ -131,6 +137,8 @@ class FakeGitHubClient:
               "node_id": f"PR_{self._next}", "title": title, "body": body,
               "head": {"ref": head, "sha": ""}, "base": {"ref": base},
               "auto_merge": None}
+        pr["head"]["repo"] = {"full_name": self.repo}
+        pr["user"] = {"type": "Bot"}
         self.prs[head] = pr
         return pr
 
@@ -198,7 +206,8 @@ async def token_client(wb):
 async def _run(sf, agent="engineer", ticket_id=None) -> str:
     async with sf() as s:
         run = Run(agent=agent, trigger="relay", requested_by=f"agent:{agent}", prompt="x",
-                  state=RunState.RUNNING, ticket_id=ticket_id)
+                  state=RunState.RUNNING, ticket_id=ticket_id,
+                  authorization_generation=await current_generation(s, agent))
         s.add(run)
         await s.commit()
         return run.id
@@ -477,6 +486,62 @@ async def test_publish_opens_a_pr_moves_the_ticket_posts_the_card_and_the_envelo
                                                    {"name": "web", "exit": None,
                                                     "seconds": 0}]}
     assert d["reason"] is None
+
+
+def test_only_same_repo_unticketed_qa_reviews_are_reused():
+    gh = FakeGitHubClient()
+    run = _R("a" * 32, "qa")
+    for i in range(6):
+        branch = f"qa/run-{i:012x}" if i != 4 else "qa/qa-1"
+        pr = gh.open_pull_request(head=branch, base="other" if i == 3 else "main",
+                                  title="QA", body=workbench.pr_header("qa", run.id, None, branch, 1))
+        if i == 0:
+            pr["head"]["repo"] = {"full_name": "fork/r"}
+        if i == 1:
+            pr["user"] = {"type": "User"}
+        if i == 2:
+            pr["body"] = "unrelated"
+    assert workbench.publish_branch(run, None, gh, "main") == "qa/run-000000000005"
+    assert workbench.publish_branch(run, _T("QA-2"), gh, "main") == "qa/qa-2"
+    assert workbench.publish_branch(_R(run.id), None, gh, "main") == "coder/run-aaaaaaaaaaaa"
+
+
+async def test_qa_reuses_pending_review_and_refuses_a_racing_duplicate(
+        wb, sf, remote, tmp_path, token_client):
+
+    async def prepare():
+        rid = await _run(sf, agent="qa")
+        headers = await _session_token(sf, rid, agent="qa")
+        r = await token_client.get(f"/api/runs/{rid}/workbench", headers=headers)
+        assert r.status_code == 200, r.text
+        headers["X-AP-Publish-Nonce"] = r.json()["publish_nonce"]
+        return rid, headers, r.json()["branch"]
+
+    async def publish(run, clone):
+        rid, headers, branch = run
+        bundle, head, base = bundle_of(clone, branch)
+        return await token_client.post(f"/api/runs/{rid}/publish", headers=headers,
+                                       json=_body(bundle, head, base, VERIFY_OK))
+
+    first, concurrent = await prepare(), await prepare()
+    c = clone_of(remote, tmp_path / "c")
+    git(c, "checkout", "-q", "-b", first[2])
+    commit_files(c, {TEST_FILE: "def test_old(): assert 1 == 1\n"})
+    assert (await publish(first, c)).status_code == 201
+    git(c, "branch", concurrent[2])
+    assert (await publish(concurrent, c)).status_code == 422
+    assert remote_sha(remote, concurrent[2]) is None
+    revision = await prepare()
+    assert revision[2] == first[2]
+    commit_files(c, {TEST_FILE: "def test_old(): assert 2 == 2\n"})
+    r = await publish(revision, c)
+    assert r.status_code == 201, r.text
+    assert len(wb.gh.named("open")) == len(wb.gh.named("update")) == 1
+    pending = await prepare()
+    wb.gh.prs.clear()
+    assert (await publish(pending, c)).status_code == 422
+    assert len(wb.gh.named("open")) == 1
+    assert (await prepare())[2] != first[2]
 
 
 async def test_a_second_publish_updates_the_open_pr(wb, sf, remote, tmp_path, token_client):

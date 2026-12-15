@@ -185,12 +185,12 @@ def _connect_histories(repo_dir: Path, wb: dict, env: dict) -> None:
     branch, base = wb["branch"], wb["base"]
     for _ in range(DEEPEN_ROUNDS):
         try:
-            _git(repo_dir, env, "merge-base", f"origin/{base}", f"refs/heads/{branch}")
+            _git(repo_dir, env, "merge-base", f"origin/{base}", f"refs/remotes/origin/{branch}")
             return
         except WorkbenchError:
             _git(repo_dir, env, "fetch", f"--deepen={DEEPEN_STEP}", "origin", base, branch)
     try:
-        _git(repo_dir, env, "merge-base", f"origin/{base}", f"refs/heads/{branch}")
+        _git(repo_dir, env, "merge-base", f"origin/{base}", f"refs/remotes/origin/{branch}")
     except WorkbenchError:
         raise WorkbenchError(f"cannot find the fork point of {branch} within "
                              f"{50 + DEEPEN_STEP * DEEPEN_ROUNDS} commits") from None
@@ -198,6 +198,10 @@ def _connect_histories(repo_dir: Path, wb: dict, env: dict) -> None:
 
 def _tail(text: str, lines: int = 20) -> str:
     return "\n".join(text.strip().splitlines()[-lines:])
+
+
+def _pending_qa(wb: dict) -> bool:
+    return bool(wb.get("open_pr") and wb["branch"].startswith("qa/run-"))
 
 
 def block(repo_dir: Path, wb: dict, ahead: int) -> str:
@@ -218,6 +222,16 @@ def block(repo_dir: Path, wb: dict, ahead: int) -> str:
                    "the platform updates it when this run ends.")
     else:
         pr_line = "No pull request is open for this branch yet; the platform opens one when this run ends."
+    if branch.startswith("qa/"):
+        pr_line += (" Check open QA tickets and pending fixes before editing. Never raise a "
+                    "performance limit, remove a timing assertion or retry a failed operation "
+                    "to turn a test green. Isolate contention and preserve the original budget.")
+    if _pending_qa(wb):
+        pr_line += (f" This checkout starts on clean origin/{base} for nightly results. "
+                    f"Inspect `git diff origin/{base}...origin/{branch}` before fixing anything. "
+                    "Report repeat findings on the existing ticket and leave the checkout clean. "
+                    "File unrelated findings separately. Only for a needed revision, first run "
+                    f"`git merge --no-edit origin/{branch}`, then amend the fix with new commits.")
     return "\n".join([
         f"<workbench {' '.join(attrs)}>",
         (f"Your clone of the repository is at {e(str(repo_dir))}, on branch `{branch}` "
@@ -248,13 +262,16 @@ def prepare(repo_dir: Path, wb: dict, env: dict, frames: list | None = None) -> 
         raise WorkbenchError("AP_GIT_REMOTE_URL is not an https:// or file:// URL")
     branch, base = wb["branch"], wb["base"]
     _git(None, env, "clone", "--depth", "50", "--branch", base, "--", remote, str(repo_dir))
-    if wb.get("existing"):
+    if wb.get("existing") or _pending_qa(wb):
         # A --branch clone tracks only the base, so the branch needs an explicit
         # refspec to land as origin/<branch> (no `+`: the ref does not exist yet).
         _git(repo_dir, env, "fetch", "--depth", "50", "origin",
              f"refs/heads/{branch}:refs/remotes/origin/{branch}")
-        _git(repo_dir, env, "checkout", "-B", branch, f"origin/{branch}")
         _connect_histories(repo_dir, wb, env)
+        # Measure main on nightly runs. Keep the pending review available for
+        # an explicit fast-forward or merge only when a revision is needed.
+        start = base if _pending_qa(wb) else branch
+        _git(repo_dir, env, "checkout", "-b", branch, f"origin/{start}")
     else:
         _git(repo_dir, env, "checkout", "-b", branch)
 

@@ -38,3 +38,14 @@ def test_close_uses_patch():
     req = client().build_request("PATCH", "/pulls/7", {"state": "closed"})
     assert req.method == "PATCH"
     assert json.loads(req.data) == {"state": "closed"}
+
+
+def test_open_pulls_for_base_paginates(monkeypatch):
+    gh = client()
+    requests = []
+    def send(req):
+        requests.append(req.full_url)
+        return [{}] * 100 if len(requests) == 1 else [{"number": 101}]
+    monkeypatch.setattr(gh, "_send", send)
+    assert list(gh.open_pulls_for_base("main"))[-1] == {"number": 101}
+    assert requests[-1].endswith("/pulls?state=open&base=main&per_page=100&page=2")
