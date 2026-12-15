@@ -240,8 +240,13 @@ Existing readers accept extra record fields; checksums cover the complete new
 payload. Previously captured packets retain their original content and digest.
 No canonical source rewrite or embedding-generation migration is required.
 
-Hybrid policy `hybrid-rrf60-idf-v2` keeps whole-key priority and 20 lexical / 20
-semantic candidates with RRF k=60. Lexical selection removes grammatical query
+Hybrid policy `hybrid-rrf60-idf-v3` keeps whole-key priority and 20 lexical / 20
+semantic candidates with RRF k=60. Since v3 (OPS-71), the lexical rank-1 note is
+placed right after whole-key hits when its content or key contains every query
+term, so a quoted sentence's own note cannot be pushed out of a short result by
+notes found by both legs; no other note moves. v2 reads did not have this anchor.
+The semantic leg embeds only the first 16 KiB (16 x 1,024 UTF-8 bytes) of a note;
+text past that is found by its words alone. Lexical selection removes grammatical query
 words and orders by distinct term coverage weighted by inverse document frequency
 within the authorized namespace/scope, then recency/ID. Namespace and scope filters
 apply before statistics and limits. Receipts receive the same policy as lessons;
