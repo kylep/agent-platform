@@ -247,7 +247,10 @@ column defaults for a human caller — and answers `{ok, five_hour_pct,
 seven_day_pct, five_hour_max_pct, seven_day_max_pct, stale, reason}`. The
 tool returns that JSON on one line and then a sentence, so the model's
 decision is a field, not a reading of prose. A snapshot with no reading yet
-is `ok: false`. The coder's prompt says: call it first, and when it says
+is `ok: false`. When a refresh cannot replace an expired reading, the gate
+still reports the stored percentages. It ignores windows past their reset
+and refuses work if none of the measured windows remain current.
+The coder's prompt says: call it first, and when it says
 no, say so in one line in the thread and stop before cloning anything.
 
 ## Making another dev agent

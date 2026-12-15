@@ -267,8 +267,23 @@ def test_a_503_judges_the_cached_reading_against_the_defaults(calls):
         "ok": False, "five_hour_pct": 22, "seven_day_pct": 81,
         "five_hour_max_pct": 80, "seven_day_max_pct": 50, "stale": True,
         "reason": "the 7-day window is at 81%, over its 50% limit"}
-    assert second == ("no: 5h 22% ≤ 80, 7d 81% > 50 (stale reading, judged "
-                      "against the platform defaults)")
+    assert second == ("no: the 7-day window is at 81%, over its 50% limit "
+                      "(stale reading, judged against the platform defaults)")
+
+
+def test_cached_gate_ignores_expired_windows_but_requires_one_current(calls, monkeypatch):
+    calls.replies[QUOTA_OK] = "error: 503 unavailable"
+    calls.replies[QUOTA] = json_body(
+        SNAPSHOT, five_hour={"utilization": 0.99, "resets_at": RESET_5H},
+        seven_day={"utilization": 0.10, "resets_at": RESET_7D})
+    monkeypatch.setattr(broker, "_quota_now", lambda: NOW + timedelta(days=1))
+    first, second = ok().split("\n")
+    assert json.loads(first)["ok"] is True
+    assert "since reset" in second and "99% >" not in second
+    monkeypatch.setattr(broker, "_quota_now", lambda: NOW + timedelta(days=4))
+    first, second = ok().split("\n")
+    assert json.loads(first)["ok"] is False
+    assert "no current quota window" in second
 
 
 def test_a_503_with_nothing_cached_is_a_no(calls):

@@ -2074,11 +2074,27 @@ def _quota_gate(data: dict, max_5h: int, max_7d: int) -> dict:
               "stale": True}
     if None in pcts:
         return {"ok": False, "reason": "no reading yet", **answer}
-    over = [f"the {label} window is at {pct}%, over its {limit}% limit"
-            for label, pct, limit in (("5-hour", pcts[0], max_5h),
-                                      ("7-day", pcts[1], max_7d))
-            if pct > limit]
-    return {"ok": not over, "reason": ", and ".join(over) or "ok", **answer}
+    now = _quota_now()
+    windows = (("5-hour", data["five_hour"], max_5h),
+               ("7-day", data["seven_day"], max_7d))
+    over, reset = [], []
+    current = 0
+    for (label, window, limit), pct in zip(windows, pcts):
+        if pct is None:
+            continue
+        end = _quota_time(window.get("resets_at"))
+        if end is not None and now > end:
+            reset.append(f"the {label} figure ({pct}%) is from a window that has "
+                         "since reset, so it is not gated on")
+            continue
+        current += 1
+        if pct > limit:
+            over.append(f"the {label} window is at {pct}%, over its {limit}% limit")
+    if not current:
+        return {"ok": False, "reason": "no current quota window", **answer}
+    if over:
+        return {"ok": False, "reason": ", and ".join(over), **answer}
+    return {"ok": True, "reason": "; ".join(["ok", *reset]), **answer}
 
 
 def _quota_ok_sentence(gate: dict) -> str:
@@ -2089,6 +2105,10 @@ def _quota_ok_sentence(gate: dict) -> str:
     head = "ok" if gate.get("ok") else "no"
     if provider:
         head += f" ({provider})"
+    # The displayed percentages may describe expired windows. Use the API's
+    # explanation instead of comparing those percentages to current limits.
+    if gate.get("stale") and gate.get("reason") not in (None, "ok"):
+        return f"{head}: {gate['reason']}"
     if p5 is None and p7 is None:
         return f"{head}: {gate.get('reason') or 'no reading yet'}"
 
