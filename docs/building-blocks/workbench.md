@@ -82,10 +82,12 @@ relies on that for the anonymous clone and does not widen it.
    `bin/ap-verify --changed` before you finish, write `.ap/pr.md`, and check
    the other open PRs before the first edit. That last rule comes with a list
    of every other open `coder/*` and `qa/*` PR: its number, branch, agent,
-   ticket keys (from the branch name and the PR body) and changed files, up to
+   ticket keys (from the branch name and the platform-written first line of
+   the PR body, never the agent's notes) and changed files, up to
    15 PRs and 25 files each. A run must not redo work an open PR already
    covers; it says so on the ticket instead, and names any PR that touches the
-   same files in `.ap/pr.md`. No PR title or notes text reaches the block, and
+   same files in `.ap/pr.md`. Only same-repository PRs are listed (a fork can
+   name a branch `coder/…` too). No PR title or notes text reaches the block, and
    a failed GitHub lookup just leaves the list empty. Every value in that
    block is computed by the platform or the runner; none comes from the
    ticket or the thread.

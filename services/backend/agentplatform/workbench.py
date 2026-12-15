@@ -174,23 +174,34 @@ def workbench_view(branch: str, ticket, existing: bool, open_pr: dict | None, *,
 # list stays a few lines of prompt and a handful of GitHub calls.
 OPEN_PRS_MAX = 15
 OPEN_PR_FILES_MAX = 25
-OPEN_PR_TICKETS_MAX = 5
 # A file path as GitHub reports it, restricted to characters that cannot close
 # the prompt block or smuggle markup. A path outside this shape is left out.
 OPEN_PR_PATH_RE = re.compile(r"^[A-Za-z0-9._@+/-]{1,200}$")
-_KEY_IN_TEXT_RE = re.compile(r"\b" + KEY_RE.pattern + r"\b")
+_HEADER_TICKET_RE = re.compile(r"· ticket \[(" + KEY_RE.pattern + r")\]\(/tickets/")
 
 
 def open_pr_tickets(branch: str, body: str | None) -> list[str]:
-    """Ticket keys an open PR is about: the branch's own key first, then keys
-    named in the PR body (a `coder/run-…` branch carries none, but its notes
-    name the ticket). Only the key shape survives, never the text around it."""
+    """Ticket keys an open PR is about, from platform-written facts only: the
+    branch name, then the ticket `pr_header` put on the body's first line. The
+    agent's own notes further down are never scanned, so no agent can make
+    another skip a ticket by naming it in its notes."""
     keys: list[str] = []
     own = ticket_key_of(branch)
-    for k in ([own] if own else []) + [m.group(0) for m in _KEY_IN_TEXT_RE.finditer(body or "")]:
-        if k not in keys:
-            keys.append(k)
-    return keys[:OPEN_PR_TICKETS_MAX]
+    if own:
+        keys.append(own)
+    m = _HEADER_TICKET_RE.search((body or "").lstrip().split("\n", 1)[0])
+    if m and _AGENT_HEADER_RE.match((body or "").lstrip()) and m.group(1) not in keys:
+        keys.append(m.group(1))
+    return keys
+
+
+def same_repo(pr: dict) -> bool:
+    """A PR whose head lives in this repository. A fork can name its branch
+    `coder/…` too, and a deleted fork has no head repo at all: neither is a
+    platform PR, so both are left out (as `mergedtickets` does)."""
+    head = ((pr.get("head") or {}).get("repo") or {}).get("full_name")
+    base = ((pr.get("base") or {}).get("repo") or {}).get("full_name")
+    return head is not None and head == base
 
 
 def open_prs_view(prs: list[dict], files_by_number: dict[int, list[dict]], *,
@@ -201,7 +212,7 @@ def open_prs_view(prs: list[dict], files_by_number: dict[int, list[dict]], *,
     out = []
     for pr in prs:
         branch = (pr.get("head") or {}).get("ref") or ""
-        if branch == exclude_branch or not BRANCH_RE.match(branch):
+        if branch == exclude_branch or not BRANCH_RE.match(branch) or not same_repo(pr):
             continue
         number = pr.get("number")
         if not isinstance(number, int) or isinstance(number, bool):

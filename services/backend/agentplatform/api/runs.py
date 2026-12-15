@@ -771,7 +771,7 @@ def _other_open_prs(gh: GitHubClient, branch: str) -> list[dict]:
     try:
         prs = [p for p in gh.list_pull_requests(per_page=50)
                if workbench.BRANCH_RE.match((p.get("head") or {}).get("ref") or "")
-               and p["head"]["ref"] != branch][:workbench.OPEN_PRS_MAX]
+               and workbench.same_repo(p) and p["head"]["ref"] != branch][:workbench.OPEN_PRS_MAX]
         files = {p["number"]: gh.pull_request_files(p["number"]) for p in prs}
     except Exception as e:  # noqa: BLE001 - any GitHub failure means "no list"
         log.warning("workbench: open PR lookup failed: %s", type(e).__name__)
