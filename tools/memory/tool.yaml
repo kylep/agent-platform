@@ -16,7 +16,11 @@ description: >-
   mode="hybrid" ranks meaningful query terms and semantic matches, returning
   bounded matching excerpts with source_hash, truncated and excerpt offsets
   (Unicode codepoints). Sources can report evidence omitted for insufficient
-  remaining budget. retrieval.relevance is unassessed: similarity and valid
+  remaining budget. Semantic matching indexes up to the first 16 KiB of
+  UTF-8 text per note. Later text is searchable by its words alone. Split long
+  notes to keep important details searchable by meaning. Exact keys come first,
+  followed by the top lexical match if it covers every query term.
+  retrieval.relevance is unassessed: similarity and valid
   provenance do not prove a note answers the question. State uncertainty or no
   relevant evidence when returned notes do not support an answer.
   Commitments (personas): when you promise future work in any chat ("I'll
