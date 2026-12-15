@@ -78,10 +78,17 @@ relies on that for the anonymous clone and does not widen it.
    the existing branch or creates a new one from `main`, runs `npm ci` from
    the warmed cache (a failure is a note on the run, not a failed run), and
    appends a `<workbench>` block to the prompt: branch, base, commits ahead,
-   the open PR's number, and four rules — commit as you go, never push, run
-   `bin/ap-verify --changed` before you finish, write `.ap/pr.md`. Every value
-   in that block is computed by the runner; none comes from the ticket or the
-   thread.
+   the open PR's number, and five rules — commit as you go, never push, run
+   `bin/ap-verify --changed` before you finish, write `.ap/pr.md`, and check
+   the other open PRs before the first edit. That last rule comes with a list
+   of every other open `coder/*` and `qa/*` PR: its number, branch, agent,
+   ticket keys (from the branch name and the PR body) and changed files, up to
+   15 PRs and 25 files each. A run must not redo work an open PR already
+   covers; it says so on the ticket instead, and names any PR that touches the
+   same files in `.ap/pr.md`. No PR title or notes text reaches the block, and
+   a failed GitHub lookup just leaves the list empty. Every value in that
+   block is computed by the platform or the runner; none comes from the
+   ticket or the thread.
 3. **Permissions.** Claude Code runs with `--permission-mode acceptEdits`,
    `--strict-mcp-config`, and an allow-list of `Bash`, `Read`, `Edit`, `Write`,
    `NotebookEdit`, `Glob`, `Grep`, the agent's declared harness tools and the
