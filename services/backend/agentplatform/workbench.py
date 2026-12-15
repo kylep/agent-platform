@@ -157,14 +157,65 @@ def ticket_key_of(branch: str) -> str | None:
 
 
 def workbench_view(branch: str, ticket, existing: bool, open_pr: dict | None, *,
-                   base: str = "main", remote_url: str | None = None) -> dict:
+                   base: str = "main", remote_url: str | None = None,
+                   open_prs: list[dict] | None = None) -> dict:
     """The `GET /api/runs/{id}/workbench` body — the facts the runner's prepare
     step and its `<workbench>` block are built from, and nothing free-text."""
     return {"branch": branch, "base": base, "remote_url": remote_url or None,
             "ticket_key": ticket.key if ticket is not None else None,
             "existing": bool(existing),
             "open_pr": ({"number": int(open_pr["number"]), "url": str(open_pr["html_url"])}
-                        if open_pr else None)}
+                        if open_pr else None),
+            "open_prs": list(open_prs or [])}
+
+
+# The other open PRs a dev run is shown before it starts (docs/design/24), so a
+# run does not redo work that is already waiting for review. Bounded so the
+# list stays a few lines of prompt and a handful of GitHub calls.
+OPEN_PRS_MAX = 15
+OPEN_PR_FILES_MAX = 25
+OPEN_PR_TICKETS_MAX = 5
+# A file path as GitHub reports it, restricted to characters that cannot close
+# the prompt block or smuggle markup. A path outside this shape is left out.
+OPEN_PR_PATH_RE = re.compile(r"^[A-Za-z0-9._@+/-]{1,200}$")
+_KEY_IN_TEXT_RE = re.compile(r"\b" + KEY_RE.pattern + r"\b")
+
+
+def open_pr_tickets(branch: str, body: str | None) -> list[str]:
+    """Ticket keys an open PR is about: the branch's own key first, then keys
+    named in the PR body (a `coder/run-…` branch carries none, but its notes
+    name the ticket). Only the key shape survives, never the text around it."""
+    keys: list[str] = []
+    own = ticket_key_of(branch)
+    for k in ([own] if own else []) + [m.group(0) for m in _KEY_IN_TEXT_RE.finditer(body or "")]:
+        if k not in keys:
+            keys.append(k)
+    return keys[:OPEN_PR_TICKETS_MAX]
+
+
+def open_prs_view(prs: list[dict], files_by_number: dict[int, list[dict]], *,
+                  exclude_branch: str) -> list[dict]:
+    """The `open_prs` field of the workbench view: every open platform PR but
+    the run's own, as facts only. No title and no prose: those are free text
+    an agent wrote, and the runner puts this list in its trusted block."""
+    out = []
+    for pr in prs:
+        branch = (pr.get("head") or {}).get("ref") or ""
+        if branch == exclude_branch or not BRANCH_RE.match(branch):
+            continue
+        number = pr.get("number")
+        if not isinstance(number, int) or isinstance(number, bool):
+            continue
+        paths = [f.get("filename") for f in files_by_number.get(number, [])]
+        paths = [p for p in paths if isinstance(p, str) and OPEN_PR_PATH_RE.match(p)]
+        out.append({"number": number, "branch": branch,
+                    "agent": agent_from_body(pr.get("body")),
+                    "ticket_keys": open_pr_tickets(branch, pr.get("body")),
+                    "files": paths[:OPEN_PR_FILES_MAX],
+                    "more_files": max(0, len(paths) - OPEN_PR_FILES_MAX)})
+        if len(out) >= OPEN_PRS_MAX:
+            break
+    return out
 
 
 def remote_branch_exists(remote_url: str, branch: str) -> bool:

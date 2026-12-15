@@ -715,6 +715,16 @@ class WorkbenchPr(BaseModel):
     url: str
 
 
+class WorkbenchOpenPr(BaseModel):
+    """Another open platform PR, as facts only: no title or body text."""
+    number: int
+    branch: str
+    agent: str | None = None
+    ticket_keys: list[str] = []
+    files: list[str] = []
+    more_files: int = 0
+
+
 class WorkbenchView(BaseModel):
     """`GET /api/runs/{id}/workbench` (docs/design/24): the facts the runner's
     prepare step is built from. Nothing here is free text."""
@@ -724,6 +734,9 @@ class WorkbenchView(BaseModel):
     ticket_key: str | None = None
     existing: bool
     open_pr: WorkbenchPr | None = None
+    # Every other open coder/* and qa/* PR, so a run can see work that is
+    # already waiting for review before it starts.
+    open_prs: list[WorkbenchOpenPr] = []
     # Served on the run's first call only (the runner's prepare step); the
     # publish must present it in `X-AP-Publish-Nonce`.
     publish_nonce: str | None = None

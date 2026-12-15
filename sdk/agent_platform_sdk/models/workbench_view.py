@@ -9,6 +9,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
+    from ..models.workbench_open_pr import WorkbenchOpenPr
     from ..models.workbench_pr import WorkbenchPr
 
 
@@ -25,6 +26,7 @@ class WorkbenchView:
             branch (str):
             existing (bool):
             open_pr (None | Unset | WorkbenchPr):
+            open_prs (list[WorkbenchOpenPr] | Unset):
             publish_nonce (None | str | Unset):
             remote_url (None | str | Unset):
             ticket_key (None | str | Unset):
@@ -34,6 +36,7 @@ class WorkbenchView:
     branch: str
     existing: bool
     open_pr: None | Unset | WorkbenchPr = UNSET
+    open_prs: list[WorkbenchOpenPr] | Unset = UNSET
     publish_nonce: None | str | Unset = UNSET
     remote_url: None | str | Unset = UNSET
     ticket_key: None | str | Unset = UNSET
@@ -55,6 +58,13 @@ class WorkbenchView:
             open_pr = self.open_pr.to_dict()
         else:
             open_pr = self.open_pr
+
+        open_prs: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.open_prs, Unset):
+            open_prs = []
+            for open_prs_item_data in self.open_prs:
+                open_prs_item = open_prs_item_data.to_dict()
+                open_prs.append(open_prs_item)
 
         publish_nonce: None | str | Unset
         if isinstance(self.publish_nonce, Unset):
@@ -85,6 +95,8 @@ class WorkbenchView:
         )
         if open_pr is not UNSET:
             field_dict["open_pr"] = open_pr
+        if open_prs is not UNSET:
+            field_dict["open_prs"] = open_prs
         if publish_nonce is not UNSET:
             field_dict["publish_nonce"] = publish_nonce
         if remote_url is not UNSET:
@@ -96,6 +108,7 @@ class WorkbenchView:
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.workbench_open_pr import WorkbenchOpenPr
         from ..models.workbench_pr import WorkbenchPr
 
         d = dict(src_dict)
@@ -121,6 +134,15 @@ class WorkbenchView:
             return cast(None | Unset | WorkbenchPr, data)
 
         open_pr = _parse_open_pr(d.pop("open_pr", UNSET))
+
+        _open_prs = d.pop("open_prs", UNSET)
+        open_prs: list[WorkbenchOpenPr] | Unset = UNSET
+        if _open_prs is not UNSET:
+            open_prs = []
+            for open_prs_item_data in _open_prs:
+                open_prs_item = WorkbenchOpenPr.from_dict(open_prs_item_data)
+
+                open_prs.append(open_prs_item)
 
         def _parse_publish_nonce(data: object) -> None | str | Unset:
             if data is None:
@@ -154,6 +176,7 @@ class WorkbenchView:
             branch=branch,
             existing=existing,
             open_pr=open_pr,
+            open_prs=open_prs,
             publish_nonce=publish_nonce,
             remote_url=remote_url,
             ticket_key=ticket_key,

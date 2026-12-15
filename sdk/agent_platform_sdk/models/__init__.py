@@ -496,6 +496,7 @@ from .wiki_stats import WikiStats
 from .wiki_version_view import WikiVersionView
 from .wiki_wanted_row import WikiWantedRow
 from .wiki_write_in import WikiWriteIn
+from .workbench_open_pr import WorkbenchOpenPr
 from .workbench_pr import WorkbenchPr
 from .workbench_view import WorkbenchView
 
@@ -986,6 +987,7 @@ __all__ = (
     "WikiVersionView",
     "WikiWantedRow",
     "WikiWriteIn",
+    "WorkbenchOpenPr",
     "WorkbenchPr",
     "WorkbenchView",
 )

@@ -756,10 +756,27 @@ async def get_workbench(run_id: str, request: Request):
     existing = await asyncio.to_thread(workbench.remote_branch_exists,
                                        settings.git_remote_url, branch)
     open_pr = await asyncio.to_thread(gh.find_open_pull_request, branch) if gh else None
+    open_prs = await asyncio.to_thread(_other_open_prs, gh, branch) if gh else []
     view = workbench.workbench_view(branch, ticket, existing, open_pr,
                                     base=settings.default_branch,
-                                    remote_url=settings.git_remote_url or None)
+                                    remote_url=settings.git_remote_url or None,
+                                    open_prs=open_prs)
     return {**view, "publish_nonce": await _mint_nonce(request, run_id)}
+
+
+def _other_open_prs(gh: GitHubClient, branch: str) -> list[dict]:
+    """The other open coder/qa PRs and the files each touches. A lookup that
+    fails leaves the list empty rather than failing the run: the list helps
+    the agent avoid duplicate work, and the run can still work without it."""
+    try:
+        prs = [p for p in gh.list_pull_requests(per_page=50)
+               if workbench.BRANCH_RE.match((p.get("head") or {}).get("ref") or "")
+               and p["head"]["ref"] != branch][:workbench.OPEN_PRS_MAX]
+        files = {p["number"]: gh.pull_request_files(p["number"]) for p in prs}
+    except Exception as e:  # noqa: BLE001 - any GitHub failure means "no list"
+        log.warning("workbench: open PR lookup failed: %s", type(e).__name__)
+        return []
+    return workbench.open_prs_view(prs, files, exclude_branch=branch)
 
 
 def _publish_wire_bound(cap: int) -> int:

@@ -94,7 +94,60 @@ def fetch_workbench(api_req, run_id: str) -> dict:
         raise WorkbenchError("workbench response carries an invalid publish_nonce")
     return {"branch": branch, "base": base, "existing": d["existing"], "ticket_key": ticket,
             "open_pr": None if pr is None else {"number": pr["number"], "url": pr["url"]},
+            "open_prs": _open_prs(d.get("open_prs"), branch),
             "remote_url": remote, "publish_nonce": nonce or None}
+
+
+# The other open PRs, as the API bounds them (backend workbench.OPEN_PRS_MAX
+# and friends), re-checked here because this list goes into the trusted block.
+OPEN_PRS_MAX, OPEN_PR_FILES_MAX, OPEN_PR_TICKETS_MAX = 15, 25, 5
+OPEN_PR_PATH_RE = re.compile(r"^[A-Za-z0-9._@+/-]{1,200}$")
+TICKET_KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,5}-\d{1,9}$")
+
+
+def _open_prs(raw, own_branch: str) -> list[dict]:
+    """Keep only well-formed entries. The list is advice for the agent, not
+    something the run depends on, so a bad entry is dropped instead of failing
+    the run. An API without the field gives an empty list."""
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for p in raw[:OPEN_PRS_MAX]:
+        if not isinstance(p, dict):
+            continue
+        number, branch, agent = p.get("number"), p.get("branch"), p.get("agent")
+        if not (isinstance(number, int) and not isinstance(number, bool) and number > 0):
+            continue
+        if not (isinstance(branch, str) and BRANCH_RE.match(branch)) or branch == own_branch:
+            continue
+        if agent is not None and not (isinstance(agent, str) and AGENT_RE.match(agent)):
+            agent = None
+        keys = [k for k in p.get("ticket_keys") or [] if isinstance(k, str) and TICKET_KEY_RE.match(k)]
+        files = [f for f in p.get("files") or [] if isinstance(f, str) and OPEN_PR_PATH_RE.match(f)]
+        more = p.get("more_files")
+        more = more if isinstance(more, int) and not isinstance(more, bool) and more > 0 else 0
+        out.append({"number": number, "branch": branch, "agent": agent,
+                    "ticket_keys": keys[:OPEN_PR_TICKETS_MAX],
+                    "files": files[:OPEN_PR_FILES_MAX], "more_files": more})
+    return out
+
+
+def _open_prs_lines(prs: list[dict]) -> list[str]:
+    """The block's open-PR section. Every value was shape-checked by
+    `_open_prs` and is escaped again here."""
+    e = html.escape
+    if not prs:
+        return ["No other pull requests from the platform's agents are open."]
+    lines = ["Other open pull requests from the platform's agents (not merged yet):"]
+    for p in prs:
+        who = f" by {e(p['agent'])}" if p.get("agent") else ""
+        tickets = ", ".join(e(k) for k in p["ticket_keys"]) or "none named"
+        files = ", ".join(f"`{e(f)}`" for f in p["files"]) or "unknown"
+        if p.get("more_files"):
+            files += f" and {int(p['more_files'])} more"
+        lines.append(f"- #{int(p['number'])} `{e(p['branch'])}`{who}. Tickets: {tickets}. "
+                     f"Files: {files}.")
+    return lines
 
 
 def dev_env(environ: dict) -> dict:
@@ -244,6 +297,13 @@ def block(repo_dir: Path, wb: dict, ahead: int) -> str:
          "records the real result."),
         ("4. Write `.ap/pr.md`: what and why, what was verified, what the reviewer should look "
          "at, what is deferred. It becomes the pull request's notes."),
+        ("5. Before your first edit, check the open pull requests below. If one already covers "
+         "your ticket or the fix you are about to make, do not make it again: say in the "
+         "ticket's thread which pull request covers it and that it is waiting to be merged, "
+         "then move on. If one only touches files you will change, go ahead, and name it in "
+         "`.ap/pr.md` so the reviewer knows to merge them in order. To read one: "
+         "`git fetch --depth 50 origin <branch>` then `git log -p origin/" + base + "..FETCH_HEAD`."),
+        *_open_prs_lines(wb.get("open_prs") or []),
         "</workbench>",
     ]) + "\n"
 
