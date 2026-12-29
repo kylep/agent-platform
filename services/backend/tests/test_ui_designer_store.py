@@ -2,6 +2,7 @@
 assets and GC, receipts, imports, delete/prune, render cache and storage caps."""
 import copy
 import hashlib
+import tracemalloc
 from datetime import timedelta
 
 import pytest
@@ -376,6 +377,30 @@ async def test_prune_rebases_a_folded_row_whose_predecessor_goes(sf):
     assert survivors[0].base_doc is not None
     for n in (3, 4, 5):
         assert await at_version(sf, n) == before[n]
+
+
+async def test_gc_memory_does_not_grow_with_version_history(sf):
+    """The dispatcher sweeps at startup: loading the whole history OOM-killed it."""
+    await make(sf)
+    async with sf() as s:
+        orphan = await store.add_asset(s, data=b"orphan-bytes", mime="image/png")
+        kept = await store.add_asset(s, data=b"kept-bytes", mime="image/png")
+        d = (await s.execute(select(UiDesignerDocument.id))).scalar_one()
+        for n in range(2, 82):
+            s.add(UiDesignerVersion(document_id=d, version=n, first_version=n, author=A, chunks=[],
+                                    doc={"pad": "z" * 500_000, "asset": kept if n == 81 else None}))
+        await s.commit()
+    tracemalloc.start()
+    try:
+        async with sf() as s:
+            assert (await store.gc_assets(s))["assets_removed"] == 1
+            await s.commit()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    async with sf() as s:
+        assert await store.get_asset(s, orphan) is None and await store.get_asset(s, kept) is not None
+    assert peak < 15_000_000, f"sweep peaked at {peak / 1e6:.0f} MB over 40 MB of history"
 
 
 # --- imports -----------------------------------------------------------------

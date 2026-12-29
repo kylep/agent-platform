@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import Text, cast, delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 from agentplatform.db import (UiDesignerAsset, UiDesignerComment, UiDesignerCommentWake, UiDesignerDocument,
@@ -714,6 +714,25 @@ async def get_asset(s, sha: str) -> UiDesignerAsset | None:
     return await s.get(UiDesignerAsset, sha) if SHA_RE.match(sha or "") else None
 
 
+async def _shas_in(s, *columns, where=None) -> set[str]:
+    """Every sha256 named in these JSON columns. Streams the raw text: version
+    history is unbounded, and holding it decoded OOM-killed the dispatcher."""
+    stmt = select(*(cast(c, Text) for c in columns)).execution_options(yield_per=8)
+    if where is not None:
+        stmt = stmt.where(where)
+    found: set[str] = set()
+    async for row in await s.stream(stmt):
+        for value in row:
+            found.update(_SHA_IN_TEXT.findall(value or ""))
+    return found
+
+
+async def _retained_shas(s) -> set[str]:
+    return (await _shas_in(s, UiDesignerDocument.doc)
+            | await _shas_in(s, UiDesignerVersion.doc, UiDesignerVersion.chunks,
+                             UiDesignerVersion.base_doc))
+
+
 async def _gc_images(s) -> dict:
     """Delete assets that no placement row, no retained version (rows, chunks,
     replay bases), no current document and no queued/running import names."""
@@ -722,18 +741,9 @@ async def _gc_images(s) -> dict:
         UiDesignerAsset.sha256.notin_(placed)))).scalars())
     if not cands:
         return {"assets_removed": 0, "bytes_freed": 0}
-    live: set[str] = set()
-
-    def scan(*objs: Any) -> None:
-        live.update(_SHA_IN_TEXT.findall(_canon(objs).decode()) if objs else [])
-    for doc, in (await s.execute(select(UiDesignerDocument.doc))):
-        scan(doc)
-    for doc, chunks, base in (await s.execute(select(UiDesignerVersion.doc, UiDesignerVersion.chunks,
-                                                     UiDesignerVersion.base_doc))):
-        scan(doc, chunks, base)
-    for staged, in (await s.execute(select(UiDesignerImport.staged).where(
-            UiDesignerImport.state.in_(("queued", "running"))))):
-        scan(staged)
+    live = await _retained_shas(s)
+    live |= await _shas_in(s, UiDesignerImport.staged,
+                           where=UiDesignerImport.state.in_(("queued", "running")))
     doomed = cands - live
     freed = 0
     if doomed:
@@ -828,13 +838,7 @@ async def gc_fonts(s) -> dict:
         UiDesignerFont.sha256.notin_(placed)))).scalars())
     if not candidates:
         return {"fonts_removed": 0, "bytes_freed": 0}
-    live = set()
-    for doc, in (await s.execute(select(UiDesignerDocument.doc))):
-        live.update(_SHA_IN_TEXT.findall(_canon(doc).decode()))
-    for doc, chunks, base in (await s.execute(select(UiDesignerVersion.doc,
-            UiDesignerVersion.chunks, UiDesignerVersion.base_doc))):
-        live.update(_SHA_IN_TEXT.findall(_canon([doc, chunks, base]).decode()))
-    doomed = candidates - live
+    doomed = candidates - await _retained_shas(s)
     if not doomed:
         return {"fonts_removed": 0, "bytes_freed": 0}
     locked = set((await s.execute(_for_update(s, select(UiDesignerFont.sha256).where(
