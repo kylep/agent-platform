@@ -11,6 +11,8 @@ spec:
       {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "api") | nindent 6 }}
   template:
     metadata:
+      annotations:
+        checksum/credentials: {{ printf "%s/%s" (.Values.env.AP_SESSION_SECRET | default "") (.Values.env.AP_INTERNAL_SECRET | default "") | sha256sum }}
       labels:
         {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "api") | nindent 8 }}
     spec:
@@ -44,7 +46,10 @@ spec:
           env:
             {{- include "agent-platform.backendEnv" . | nindent 12 }}
             - name: AP_SESSION_SECRET
-              value: {{ required "env.AP_SESSION_SECRET is required (e.g. --set env.AP_SESSION_SECRET=...)" .Values.env.AP_SESSION_SECRET | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-session
+                  key: session
             - name: AP_TRUSTED_ADMIN_KEY_IDS
               value: {{ .Values.env.AP_TRUSTED_ADMIN_KEY_IDS | default "" | quote }}
             - name: AP_CONNECTOR_SERVICE_ACCOUNT
@@ -67,7 +72,10 @@ spec:
             {{- if or (and .Values.claudeProxy.enabled .Values.claudeProxy.quota.enabled) .Values.codexProxy.enabled }}
             # Shared credential for the broker-only internal API routes.
             - name: AP_INTERNAL_SECRET
-              value: {{ required "env.AP_INTERNAL_SECRET is required when an OAuth/quota broker is enabled (e.g. --set env.AP_INTERNAL_SECRET=...)" .Values.env.AP_INTERNAL_SECRET | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-internal
+                  key: quota
             {{- end }}
           volumeMounts:
             - name: agent-definitions

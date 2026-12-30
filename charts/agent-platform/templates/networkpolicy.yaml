@@ -297,7 +297,7 @@ spec:
         - podSelector:
             matchExpressions:
               - {key: app.kubernetes.io/name, operator: In, values: [agent-platform]}
-              - {key: app.kubernetes.io/component, operator: In, values: [api, dispatcher, recorder, village]}
+              - {key: app.kubernetes.io/component, operator: In, values: [api, dispatcher, recorder, telemetry, village]}
         # apps own a schema in the same server (role-confined — design/11)
         - podSelector:
             matchLabels:
@@ -405,7 +405,7 @@ spec:
       - {key: app.kubernetes.io/name, operator: In, values: [agent-platform]}
       # tool-executor: the designated third-party-egress point for custom
       # tools (docs/design/12 — Yahoo, Discord, Linear, …).
-      - {key: app.kubernetes.io/component, operator: In, values: [api, dispatcher, runner, agents-sync, connector-discord, claude-proxy, codex-proxy, tool-executor, cloud-backup, memory-provision]}
+      - {key: app.kubernetes.io/component, operator: In, values: [api, dispatcher, runner, agents-sync, connector-discord, claude-proxy, codex-proxy, tool-executor, cloud-backup, memory-provision, telemetry]}
   policyTypes: [Egress]
   egress:
     - ports:

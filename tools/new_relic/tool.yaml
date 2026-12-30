@@ -2,8 +2,15 @@ name: new_relic
 category: service_connector
 description: >-
   Read Kyle's New Relic data (read-only): logs, metrics, monitored entities and
-  alerts. It holds the OS journal of the host `pai` (kernel, auth and system
-  services, not pod logs). action="logs" searches log lines by text, level,
+  alerts. Log holds the host `pai`'s OS journal (logtype journald: kernel, auth,
+  system services) and every pod's logs (logtype pod: filter by workload,
+  namespace_name, level, http_status, http_path). AgentRun has one row per
+  finished agent run (agent, state, failure_kind, model, trigger, run_seconds,
+  queue_seconds, tokens), AgentToolCall one per platform tool call, AgentQuota
+  the usage windows, AgentPlatformEvent ticket, wiki and relay activity, and
+  Span the runs as traces (trace.id is the run id that started the chain).
+  K8sPodSample, K8sContainerSample and InfrastructureEvent hold cluster health.
+  Prompts and replies are never stored there. action="logs" searches log lines by text, level,
   hostname or systemd unit; "nrql" runs any NRQL query, best for counts, trends
   and grouping; "event_types" lists what data exists and "attributes" lists the
   fields of one event_type, so call those first when unsure what to query;

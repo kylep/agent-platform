@@ -437,3 +437,16 @@ memoryEmbedding:
   resources:
     requests: {cpu: 100m, memory: 1Gi}
     limits: {cpu: "1", memory: 2Gi}
+
+# Agent-run telemetry for New Relic. The Secret holds the ingest (license) key
+# under `licenseKey`; a user key (NRAK-...) can't send data.
+telemetry:
+  enabled: false
+  accountId: ""
+  licenseSecret: newrelic-license
+  resources:
+    requests:
+      memory: 96Mi
+      cpu: 10m
+    limits:
+      memory: 192Mi
