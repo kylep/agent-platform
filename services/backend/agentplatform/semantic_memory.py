@@ -296,6 +296,20 @@ async def resolve(session, agent, references):
             and source_hash(live[r['id']]) == r['source_hash']]
 
 
+INDEX_EVERY_SECONDS = 60
+INDEX_PASS_TIMEOUT = 150
+
+
+async def index_forever(sf, settings):
+    """One pass a minute in one long-lived process. A pass that hangs or fails
+    ends the process, and Kubernetes restarts it with a clean slate."""
+    while True:
+        indexed = await asyncio.wait_for(reconcile(sf, settings), INDEX_PASS_TIMEOUT)
+        if indexed:
+            print(json.dumps({'indexed': indexed}), flush=True)
+        await asyncio.sleep(INDEX_EVERY_SECONDS)
+
+
 async def main():
     import sys
     from agentplatform.config import Settings
@@ -305,6 +319,8 @@ async def main():
     try:
         if '--migrate' in sys.argv:
             await migrate(engine)
+        elif '--loop' in sys.argv:
+            await index_forever(make_session_factory(engine), settings)
         elif settings.memory_semantic_enabled:
             print(json.dumps({'indexed': await reconcile(make_session_factory(engine), settings)}))
     finally:

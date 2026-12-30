@@ -1,5 +1,6 @@
 import uvicorn
 
+from agentplatform import logsetup
 from agentplatform.agents import AgentStore
 from agentplatform.api.app import (artifacts_events_consumer_factory,
                                    create_app, kafka_consumer_factory,
@@ -80,4 +81,8 @@ def _make_sa_validator():
 
 
 if __name__ == "__main__":
-    uvicorn.run(build_app(), host="0.0.0.0", port=8000)
+    # uvicorn resets its own loggers when it starts; configure after building its
+    # config so our filters survive.
+    config = uvicorn.Config(build_app(), host="0.0.0.0", port=8000)
+    logsetup.configure()
+    uvicorn.Server(config).run()

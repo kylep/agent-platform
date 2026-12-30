@@ -52,3 +52,12 @@ def test_rendered_memory_serving_is_local_and_configuration_reaches_backends():
         env={v['name']:v.get('value') for v in deployment['spec']['template']['spec']['containers'][0]['env']}
         assert env['AP_STARTUP_MEMORY_PILOT_AGENTS']=='pilot'
         assert env['AP_MEMORY_SEMANTIC_ENABLED']=='true'
+
+
+def test_indexer_is_one_long_lived_pod():
+    [indexer] = [d for d in rendered(True) if d['metadata']['name'] == 'ap-memory-indexer']
+    assert indexer['kind'] == 'Deployment' and indexer['spec']['strategy']['type'] == 'Recreate'
+    pod = indexer['spec']['template']
+    assert pod['spec']['containers'][0]['command'][-1] == '--loop'
+    # The embedding NetworkPolicy admits it by this label.
+    assert pod['metadata']['labels']['app.kubernetes.io/component'] == 'memory-indexer'

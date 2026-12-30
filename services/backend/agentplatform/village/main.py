@@ -24,6 +24,7 @@ from typing import Any, Awaitable, Callable
 
 from sqlalchemy import text
 
+from agentplatform import logsetup
 from agentplatform.db import utcnow
 from agentplatform.events import Producer
 from agentplatform.village.bus import VillageBus
@@ -417,7 +418,7 @@ async def main() -> None:
     from agentplatform.config import get_settings
     from agentplatform.db import init_db, make_engine, make_session_factory
 
-    logging.basicConfig(level=logging.INFO)
+    logsetup.configure()
     settings = get_settings()
     db = make_engine(settings.db_url)
     await init_db(db, settings.relay_default_grant, settings.tickets_default_grant,
