@@ -522,6 +522,25 @@ def test_no_session_token_aborts_without_calling_the_api(tmp_path, monkeypatch):
     assert "not attempted" in str(e.value)
 
 
+@pytest.mark.parametrize("refusals,ok", [(2, True), (99, False)])
+def test_a_refused_definition_fetch_is_retried(monkeypatch, refusals, ok):
+    calls = []
+
+    def req(*a, **k):
+        calls.append(a)
+        if len(calls) <= refusals:
+            raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+        return {"name": "newsy"}
+    monkeypatch.setenv("AP_SESSION_TOKEN", "t"); monkeypatch.setenv("AP_API_URL", "http://api")
+    monkeypatch.setenv("AP_RUN_ID", "r1")
+    monkeypatch.setattr(runner, "_api_req", req)
+    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+    definition, why = runner._agentdef()
+    assert (definition is not None) is ok
+    assert len(calls) == (3 if ok else runner.AGENTDEF_ATTEMPTS)
+    assert ok or "refused" in why
+
+
 def test_a_run_with_no_definition_fails_loudly_and_terminally(tmp_path, monkeypatch):
     """The double failure as the platform sees it: a nonzero exit, a transcript
     frame naming both causes, and a terminal state event carrying it as

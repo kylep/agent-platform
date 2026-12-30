@@ -131,8 +131,10 @@ class Settings(BaseSettings):
     transcript_retention_days: int = 30
     # Max size of a stored Claude session blob (docs/design/14). A PUT above
     # this clears the blob instead of keeping it: a stale/oversized session is
-    # worse than a clean reset to the text-replay fallback.
-    session_blob_max_bytes: int = 8_000_000
+    # worse than a clean reset to the text-replay fallback. The cap also bounds
+    # cost: a daily check-in finds the prompt cache cold, so it pays to write the
+    # whole session again. #wiki had reached 7.4 MB, about 910k tokens a day.
+    session_blob_max_bytes: int = 2_000_000
     # A conversation turn's reply text and its terminal state arrive on separate
     # Kafka topics. If a finished turn still has no published reply this long
     # after finishing, the recorder's sweep publishes with what it has, so a lost

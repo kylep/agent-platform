@@ -490,6 +490,17 @@ CODEX_MODELS: list[dict[str, str]] = [
     {"id": "gpt-5.5", "label": "GPT-5.5 (legacy)"},
 ]
 
+
+def runtime_of_model(model: str) -> str | None:
+    """The only runtime that can serve this model, or None for one we don't list."""
+    if not model:
+        return None
+    if any(m["id"] == model for m in CODEX_MODELS):
+        return "codex"
+    if any(m["id"] == model for m in KNOWN_MODELS):
+        return "claude"
+    return None
+
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 # Words that already mean something when they follow an `@` or name a sender.
 # Relay (docs/design/19) reads `@all`/`@channel`/`@here`/`@everyone` as "the
