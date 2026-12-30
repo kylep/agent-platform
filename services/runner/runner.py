@@ -477,6 +477,9 @@ class AgentUnavailable(RuntimeError):
     exactly what a Claude quota exhaustion looks like."""
 
 
+AGENTDEF_ATTEMPTS = 5
+
+
 def _agentdef() -> tuple[dict | None, str]:
     """This run's agent definition from the platform, plus the reason there
     isn't one: (definition, "") on success, (None, why) when the pod has no
@@ -492,11 +495,17 @@ def _agentdef() -> tuple[dict | None, str]:
     failure."""
     if not (os.environ.get("AP_SESSION_TOKEN") and os.environ.get("AP_API_URL")):
         return None, "not attempted (no AP_SESSION_TOKEN/AP_API_URL)"
-    try:
-        d = _api_req("GET", f"/api/runs/{os.environ['AP_RUN_ID']}/agentdef")
-    except Exception as e:
-        print(f"agentdef fetch failed: {e}", flush=True)
-        return None, str(e) or repr(e)
+    for attempt in range(AGENTDEF_ATTEMPTS):
+        try:
+            d = _api_req("GET", f"/api/runs/{os.environ['AP_RUN_ID']}/agentdef")
+            break
+        except Exception as e:
+            print(f"agentdef fetch failed: {e}", flush=True)
+            # A new pod's network policy can take a moment to let it out.
+            refused = isinstance(getattr(e, "reason", None), ConnectionRefusedError)
+            if not refused or attempt == AGENTDEF_ATTEMPTS - 1:
+                return None, str(e) or repr(e)
+            time.sleep(1)
     if not isinstance(d, dict) or not isinstance(d.get("name"), str) or not d["name"]:
         print("agentdef response is not a definition", flush=True)
         return None, "the response was not a definition"

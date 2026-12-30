@@ -40,6 +40,23 @@ async def test_dispatch_freezes_definition_and_effective_model(sf, disp):
     assert error is None and manifest.model == "opus"
     assert frozen.definition_snapshot["prompt"] == original_prompt
 
+@pytest.mark.parametrize("model,runtime", [
+    ("gpt-6-luna", "codex"),       # only Codex can serve it
+    ("claude-haiku-5-5", "claude"),
+    ("some-new-model", "claude"),  # unlisted: the agent's own runtime
+])
+async def test_a_requested_model_runs_on_the_runtime_that_serves_it(sf, disp, model, runtime):
+    async with sf() as s:
+        run = Run(agent="hello-world", trigger="schedule", requested_by="job:x",
+                  prompt="x", requested_model=model)
+        s.add(run); await s.commit()
+    await disp._freeze_definition(run)
+    async with sf() as s:
+        frozen = await s.get(Run, run.id)
+        assert (frozen.runtime, frozen.model) == (runtime, model)
+        assert frozen.definition_snapshot["runtime"] == runtime
+
+
 async def test_terminal_run_is_noop(sf, disp):
     rid = await make_run(sf, state=RunState.SUCCEEDED)
     await disp.handle({"type": "run", "run_id": rid})

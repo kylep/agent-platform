@@ -3,6 +3,7 @@ from sqlalchemy import func, or_, select
 from agentplatform import readiness
 from agentplatform.agents import AgentStore, Manifest
 from agentplatform.agentdefs import AgentDefModel, model_of
+from agentplatform.agentspec import runtime_of_model
 from agentplatform.apikeys import revoke_run_keys
 from agentplatform.db import (ACTIVE_STATES, AgentDef, AgentVersion, Run, RunState,
                               SecretMeta, utcnow)
@@ -182,6 +183,8 @@ class Dispatcher:
                         return None, "Task target runtime changed before dispatch"
                     if run.requested_model:
                         model.model = run.requested_model
+                        # A job can ask for a model its agent's runtime can't serve.
+                        model.runtime = runtime_of_model(run.requested_model) or model.runtime
                         if model.backup_runtime == model.runtime and model.backup_model == model.model:
                             model.backup_runtime, model.backup_model = None, ""
                     if village is not None:
