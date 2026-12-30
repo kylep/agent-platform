@@ -14,10 +14,11 @@ from agentplatform import logsetup
 from agentplatform.config import get_settings
 from agentplatform.db import make_engine, make_session_factory
 from agentplatform.events import unwrap
-from agentplatform.telemetry import TOPICS, NewRelic, Telemetry
+from agentplatform.telemetry import TOPICS, NewRelic, Telemetry, kafka_lag
 
 log = logging.getLogger("telemetry")
 GAUGE_SECONDS = 60
+HEALTH_SECONDS = 300
 
 
 async def _gauges(telemetry: Telemetry) -> None:
@@ -27,6 +28,18 @@ async def _gauges(telemetry: Telemetry) -> None:
         except Exception:
             log.exception("could not read platform gauges")
         await asyncio.sleep(GAUGE_SECONDS)
+
+
+async def _health(telemetry: Telemetry, bootstrap: str) -> None:
+    """Slower facts. Each is read separately, so one failing hides only itself."""
+    while True:
+        for name, read in (("credentials", telemetry.credentials),
+                           ("kafka lag", lambda: kafka_lag(bootstrap))):
+            try:
+                await telemetry.sink.events(await asyncio.wait_for(read(), 60))
+            except Exception:
+                log.exception("could not read %s", name)
+        await asyncio.sleep(HEALTH_SECONDS)
 
 
 async def main(backfill_hours: int = 0) -> None:
@@ -50,7 +63,8 @@ async def _consume(settings, telemetry: Telemetry) -> None:
         *TOPICS, bootstrap_servers=settings.kafka_bootstrap,
         group_id="telemetry", enable_auto_commit=False, max_poll_interval_ms=900_000)
     await consumer.start()
-    gauges = asyncio.create_task(_gauges(telemetry))
+    tasks = [asyncio.create_task(_gauges(telemetry)),
+             asyncio.create_task(_health(telemetry, settings.kafka_bootstrap))]
     try:
         async for msg in consumer:
             # Not consume_forever: a telemetry failure must never add to the
@@ -62,7 +76,8 @@ async def _consume(settings, telemetry: Telemetry) -> None:
                 log.exception("could not export a message from %s", msg.topic)
             await consumer.commit()
     finally:
-        gauges.cancel()
+        for task in tasks:
+            task.cancel()
         await consumer.stop()
 
 

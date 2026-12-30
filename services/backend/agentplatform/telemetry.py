@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 from sqlalchemy import func, select
 
-from agentplatform.db import ACTIVE_STATES, Run, RunModelUsage, RunState, ToolAudit
+from agentplatform.db import ACTIVE_STATES, Run, RunModelUsage, RunState, SecretMeta, ToolAudit
 from agentplatform.events import (
     TOPIC_ARTIFACTS_EVENTS, TOPIC_DEAD_LETTER, TOPIC_QUOTA_EVENTS,
     TOPIC_RELAY_INVOCATIONS, TOPIC_RUN_DLQ, TOPIC_RUN_EVENTS, TOPIC_TICKETS_EVENTS,
@@ -325,3 +325,41 @@ class Telemetry:
         return _event("AgentPlatformStatus", None, {
             **{f"runs_{state}": counts.get(state, 0) for state in map(str, ACTIVE_STATES)},
             "oldest_queued_seconds": _seconds(oldest, datetime.now(timezone.utc)) or 0.0})
+
+    async def credentials(self) -> list[dict]:
+        """Each credential's name and last check result, never its value."""
+        async with self.sf() as s:
+            rows = (await s.execute(select(SecretMeta.name, SecretMeta.status))).all()
+        return [_event("AgentCredential", None, {"name": label(name), "status": label(status)})
+                for name, status in rows]
+
+
+# The API's own consumers get a new group per pod and read only new messages, so
+# their leftover groups would look like endless backlog.
+_PER_POD_GROUP = re.compile(r"^api-|^repair-check-")
+
+
+async def kafka_lag(bootstrap: str) -> list[dict]:
+    """Messages each service has yet to handle, summed over its topics."""
+    from aiokafka import AIOKafkaConsumer
+    from aiokafka.admin import AIOKafkaAdminClient
+
+    admin = AIOKafkaAdminClient(bootstrap_servers=bootstrap)
+    consumer = AIOKafkaConsumer(bootstrap_servers=bootstrap, enable_auto_commit=False)
+    await admin.start()
+    try:
+        await consumer.start()
+        try:
+            groups = [g[0] for g in await admin.list_consumer_groups() if not _PER_POD_GROUP.match(g[0])]
+            events = []
+            for group in groups:
+                committed = {tp: m.offset for tp, m in
+                             (await admin.list_consumer_group_offsets(group)).items() if m.offset >= 0}
+                ends = await consumer.end_offsets(list(committed)) if committed else {}
+                lag = sum(max(0, ends[tp] - offset) for tp, offset in committed.items())
+                events.append(_event("AgentKafkaLag", None, {"consumer_group": label(group), "lag": lag}))
+            return events
+        finally:
+            await consumer.stop()
+    finally:
+        await admin.close()

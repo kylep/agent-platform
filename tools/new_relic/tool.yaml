@@ -9,6 +9,9 @@ description: >-
   queue_seconds, tokens), AgentToolCall one per platform tool call, AgentQuota
   the usage windows, AgentPlatformEvent ticket, wiki and relay activity, and
   Span the runs as traces (trace.id is the run id that started the chain).
+  AgentCredential has each platform credential's check result and AgentKafkaLag
+  each service's backlog. Log WHERE syslog_identifier = 'host-health' has drive
+  wear, temperature, disk use and pending updates, hourly.
   K8sPodSample, K8sContainerSample and InfrastructureEvent hold cluster health.
   Prompts and replies are never stored there. action="logs" searches log lines by text, level,
   hostname or systemd unit; "nrql" runs any NRQL query, best for counts, trends
