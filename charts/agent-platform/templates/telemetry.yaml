@@ -8,6 +8,7 @@ metadata:
   labels:
     {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "telemetry") | nindent 4 }}
 spec:
+  revisionHistoryLimit: 3
   replicas: 1
   selector:
     matchLabels:

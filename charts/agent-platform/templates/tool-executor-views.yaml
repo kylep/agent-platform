@@ -24,6 +24,7 @@ metadata:
   labels:
     {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "tool-executor-views") | nindent 4 }}
 spec:
+  revisionHistoryLimit: 3
   replicas: {{ .Values.toolExecutorViews.replicas }}
   selector:
     matchLabels:

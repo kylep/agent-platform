@@ -177,3 +177,11 @@ def test_resumed_gateway_reverifies_without_waiting_for_the_periodic_scan(module
         await c.on_resumed()
         c.refresh.assert_awaited_once()
     asyncio.run(run())
+
+
+def test_a_restarting_api_is_one_line_and_a_bug_keeps_its_trace(module, caplog):
+    module._warn("poll failed", module.aiohttp.ServerDisconnectedError())
+    module._warn("poll failed", KeyError("x"))
+    offline, bug = caplog.records
+    assert offline.getMessage() == "poll failed (ServerDisconnectedError)" and not offline.exc_info
+    assert bug.exc_info

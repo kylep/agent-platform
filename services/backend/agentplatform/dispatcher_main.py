@@ -7,6 +7,7 @@ from kubernetes import client as k8s
 from kubernetes import config as k8s_config
 from kubernetes.client.rest import ApiException
 
+from agentplatform import logsetup
 from agentplatform.agents import AgentStore
 from agentplatform.appprovisioner import AppProvisioner, ToolProvisioner
 from agentplatform.appregistry import AppRegistry
@@ -62,7 +63,7 @@ def _load_github_app(core, namespace: str) -> GitHubApp | None:
 
 
 async def main() -> None:
-    logging.basicConfig(level=logging.INFO)
+    logsetup.configure()
     settings = get_settings()
 
     _load_k8s_config()

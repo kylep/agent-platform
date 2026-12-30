@@ -18,6 +18,12 @@ REFRESH_SECONDS = 60
 POLL_SECONDS = 2
 
 
+def _warn(message, error):
+    """A stack trace says nothing when the API is merely restarting."""
+    offline = isinstance(error, (aiohttp.ClientConnectionError, TimeoutError))
+    log.warning("%s (%s)", message, type(error).__name__, exc_info=None if offline else error)
+
+
 class DiscordConnector:
     def __init__(self):
         self.identity_id = os.environ.get("AP_CHAT_IDENTITY", "discord-default")
@@ -149,9 +155,9 @@ class DiscordConnector:
                     "endpoints": list(endpoints.values())})
                 self.generation = state["ownership_generation"]
                 self.ready = True
-            except Exception:
+            except Exception as e:
                 self.ready = False
-                log.warning("permission inventory refresh failed; account unavailable", exc_info=True)
+                _warn("permission inventory refresh failed; account unavailable", e)
 
     async def on_ready(self):
         log.info("Discord account connected as %s", self.client.user)
@@ -163,8 +169,8 @@ class DiscordConnector:
         self.ready = False
         try:
             await self._api("POST", "/disconnect", {})
-        except Exception:
-            log.warning("could not publish immediate revocation; lease will expire", exc_info=True)
+        except Exception as e:
+            _warn("could not publish immediate revocation; lease will expire", e)
 
     async def on_disconnect(self):
         await self._invalidate()
@@ -312,8 +318,8 @@ class DiscordConnector:
                 try:
                     for item in await self._api("GET", "/deliveries"):
                         await self._deliver(item)
-                except Exception:
-                    log.warning("delivery poll failed", exc_info=True)
+                except Exception as e:
+                    _warn("delivery poll failed", e)
             await asyncio.sleep(POLL_SECONDS)
 
     async def inventory_loop(self):

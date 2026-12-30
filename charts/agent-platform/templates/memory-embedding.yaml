@@ -68,6 +68,7 @@ kind: Deployment
 metadata:
   name: {{ .Release.Name }}-memory-embedding
 spec:
+  revisionHistoryLimit: 3
   replicas: 1
   strategy: {type: Recreate}
   selector:
@@ -160,36 +161,36 @@ spec:
 ---
 {{- end }}
 {{- if .Values.memoryEmbedding.indexer }}
-apiVersion: batch/v1
-kind: CronJob
+# One long-lived pod. As a CronJob this started a new pod every minute, and each
+# one cost network, identity and log churn for a pass that takes a second.
+apiVersion: apps/v1
+kind: Deployment
 metadata:
   name: {{ .Release.Name }}-memory-indexer
+  labels:
+    {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "memory-indexer") | nindent 4 }}
 spec:
-  schedule: '*/1 * * * *'
-  concurrencyPolicy: Forbid
-  successfulJobsHistoryLimit: 1
-  failedJobsHistoryLimit: 2
-  jobTemplate:
+  revisionHistoryLimit: 3
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "memory-indexer") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "memory-indexer") | nindent 8 }}
     spec:
-      backoffLimit: 0
-      activeDeadlineSeconds: 150
-      template:
-        metadata:
-          labels:
-            app.kubernetes.io/name: agent-platform
-            app.kubernetes.io/component: memory-indexer
-        spec:
-          automountServiceAccountToken: false
-          restartPolicy: Never
-          securityContext: {runAsUser: 65534, runAsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
-          containers:
-            - name: indexer
-              image: '{{ .Values.images.backend.repository }}:{{ .Values.images.backend.tag }}'
-              command: [python, -m, agentplatform.semantic_memory]
-              env:
-                {{- include "agent-platform.backendEnv" . | nindent 16 }}
-              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
-              resources:
-                requests: {cpu: 25m, memory: 96Mi}
-                limits: {cpu: 250m, memory: 256Mi}
+      automountServiceAccountToken: false
+      securityContext: {runAsUser: 65534, runAsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: indexer
+          image: '{{ .Values.images.backend.repository }}:{{ .Values.images.backend.tag }}'
+          command: [python, -m, agentplatform.semantic_memory, --loop]
+          env:
+            {{- include "agent-platform.backendEnv" . | nindent 12 }}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          resources:
+            requests: {cpu: 25m, memory: 96Mi}
+            limits: {cpu: 250m, memory: 256Mi}
 {{- end }}

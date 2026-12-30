@@ -3,6 +3,7 @@ import logging
 
 from aiokafka import AIOKafkaConsumer
 
+from agentplatform import logsetup
 from agentplatform.config import get_settings
 from agentplatform.db import init_db, make_engine, make_session_factory
 from agentplatform.events import (Producer, TOPIC_RUN_DLQ, TOPIC_RUN_EVENTS,
@@ -13,7 +14,7 @@ log = logging.getLogger("recorder_main")
 
 
 async def main() -> None:
-    logging.basicConfig(level=logging.INFO)
+    logsetup.configure()
     settings = get_settings()
 
     engine = make_engine(settings.db_url)

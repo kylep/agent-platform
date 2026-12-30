@@ -680,4 +680,8 @@ if __name__ == "__main__":
     import uvicorn
     # design/13 B: with SPIRE mTLS on, bind localhost behind the ghostunnel
     # server sidecar (8443, broker-SVID clients only).
-    uvicorn.run(app, host=os.environ.get("AP_BIND_HOST", "0.0.0.0"), port=8000)
+    config = uvicorn.Config(app, host=os.environ.get("AP_BIND_HOST", "0.0.0.0"), port=8000)
+    # The probe hits this every few seconds; only a failure is worth a line.
+    logging.getLogger("uvicorn.access").addFilter(
+        lambda r: not (len(r.args or ()) == 5 and r.args[2] == "/healthz" and r.args[4] == 200))
+    uvicorn.Server(config).run()

@@ -10,6 +10,7 @@ import os
 
 from aiokafka import AIOKafkaConsumer
 
+from agentplatform import logsetup
 from agentplatform.config import get_settings
 from agentplatform.db import make_engine, make_session_factory
 from agentplatform.events import unwrap
@@ -29,8 +30,7 @@ async def _gauges(telemetry: Telemetry) -> None:
 
 
 async def main(backfill_hours: int = 0) -> None:
-    logging.basicConfig(level=logging.INFO)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logsetup.configure()
     settings = get_settings()
     engine = make_engine(settings.db_url)
     sink = NewRelic(os.environ["NEW_RELIC_LICENSE_KEY"], os.environ["NEW_RELIC_ACCOUNT_ID"])
