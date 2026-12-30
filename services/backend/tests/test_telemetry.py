@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from agentplatform import telemetry as t
-from agentplatform.db import Run, RunModelUsage, RunState, ToolAudit, utcnow
+from agentplatform.db import Run, RunModelUsage, RunState, SecretMeta, ToolAudit, utcnow
 from agentplatform.events import (
     TOPIC_DEAD_LETTER, TOPIC_QUOTA_EVENTS, TOPIC_RUN_EVENTS, TOPIC_TICKETS_EVENTS,
     TOPIC_TOOL_AUDIT)
@@ -137,3 +137,40 @@ async def test_sink_retries_only_what_can_recover(statuses, sent, attempts, capl
     sink = t.NewRelic("KEY", "1", httpx.AsyncClient(transport=httpx.MockTransport(respond)), 0)
     assert await sink.events([{"eventType": "x"}]) is sent
     assert len(seen) == attempts and "KEY" not in caplog.text
+
+
+async def test_credentials_report_name_and_status_only(sf, tel):
+    async with sf() as s:
+        s.add_all([SecretMeta(name="linear-api-key", status="valid"), SecretMeta(name="x y", status="invalid")])
+        await s.commit()
+    rows = {e["name"]: e for e in await tel.credentials()}
+    assert rows["linear-api-key"]["status"] == "valid" and rows["other"]["status"] == "invalid"
+    assert set(rows["linear-api-key"]) == {"eventType", "timestamp", "name", "status"}
+
+
+async def test_kafka_lag_skips_per_pod_groups(monkeypatch):
+    import types
+
+    import aiokafka
+    import aiokafka.admin
+    offset = lambda n: types.SimpleNamespace(offset=n)
+
+    class Admin:
+        def __init__(self, **kw): pass
+        async def start(self): pass
+        async def close(self): pass
+        async def list_consumer_groups(self):
+            return [("dispatcher", ""), ("api-sse-ap-api-1", ""), ("idle", "")]
+        async def list_consumer_group_offsets(self, group):
+            return {"t0": offset(5), "t1": offset(-1), "t2": offset(9)} if group == "dispatcher" else {}
+
+    class Consumer:
+        def __init__(self, **kw): pass
+        async def start(self): pass
+        async def stop(self): pass
+        async def end_offsets(self, tps):
+            return {"t0": 12, "t2": 9}
+
+    monkeypatch.setattr(aiokafka.admin, "AIOKafkaAdminClient", Admin)
+    monkeypatch.setattr(aiokafka, "AIOKafkaConsumer", Consumer)
+    assert {e["consumer_group"]: e["lag"] for e in await t.kafka_lag("x")} == {"dispatcher": 7, "idle": 0}
