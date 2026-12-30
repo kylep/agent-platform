@@ -19,6 +19,8 @@ spec:
       {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "village") | nindent 6 }}
   template:
     metadata:
+      annotations:
+        checksum/credentials: {{ .Values.env.AP_INTERNAL_SECRET | default "" | sha256sum }}
       labels:
         {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "village") | nindent 8 }}
     spec:
@@ -49,7 +51,10 @@ spec:
             {{- if .Values.env.AP_INTERNAL_SECRET }}
             # The session-close prompt-section write goes through the API's internal route.
             - name: AP_INTERNAL_SECRET
-              value: {{ .Values.env.AP_INTERNAL_SECRET | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-internal
+                  key: quota
             {{- end }}
           # The synced checkout: materialize_run reads the tool registry from it.
           volumeMounts:

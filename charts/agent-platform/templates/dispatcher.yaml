@@ -11,6 +11,8 @@ spec:
       {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "dispatcher") | nindent 6 }}
   template:
     metadata:
+      annotations:
+        checksum/credentials: {{ .Values.env.AP_INTERNAL_SECRET | default "" | sha256sum }}
       labels:
         {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "dispatcher") | nindent 8 }}
     spec:
@@ -35,7 +37,10 @@ spec:
             {{- if or (and .Values.claudeProxy.enabled .Values.claudeProxy.quota.enabled) .Values.codexProxy.enabled }}
             # A rapid-chat's quota gate probes the proxies (docs/design/45).
             - name: AP_INTERNAL_SECRET
-              value: {{ required "env.AP_INTERNAL_SECRET is required when an OAuth/quota broker is enabled (e.g. --set env.AP_INTERNAL_SECRET=...)" .Values.env.AP_INTERNAL_SECRET | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-internal
+                  key: quota
             {{- end }}
           volumeMounts:
             - name: api-identity

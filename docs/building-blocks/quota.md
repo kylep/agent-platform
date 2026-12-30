@@ -125,7 +125,7 @@ not.
 
 `AP_INTERNAL_SECRET` is required exactly like `AP_SESSION_SECRET` and lives in
 the stored Helm values, never in git. The chart wires both halves of it —
-the `<release>-internal` Secret the proxy mounts and the API's env — from that
+the `<release>-internal` Secret the proxy mounts, which the API's env refers to — from that
 one value, so neither half can be configured without the other.
 
 **Rotating it:** change the value in the stored values and `helm upgrade`. The
