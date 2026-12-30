@@ -1,0 +1,48 @@
+{{- if .Values.telemetry.enabled }}
+# Agent-run telemetry for New Relic: Kafka in, HTTPS out. Sends what happened,
+# never prompts, replies, tool arguments or error text (agentplatform/telemetry.py).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-telemetry
+  labels:
+    {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "telemetry") | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "telemetry") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "agent-platform.selectorLabels" (dict "Release" .Release "Chart" .Chart "component" "telemetry") | nindent 8 }}
+    spec:
+      # This pod never calls the k8s API — don't mount a ServiceAccount token.
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: telemetry
+          image: "{{ .Values.images.backend.repository }}:{{ .Values.images.backend.tag }}"
+          imagePullPolicy: {{ .Values.images.backend.pullPolicy | default "IfNotPresent" }}
+          command: ["python", "-m", "agentplatform.telemetry_main"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            capabilities:
+              drop: ["ALL"]
+          env:
+            {{- include "agent-platform.backendEnv" . | nindent 12 }}
+            - name: NEW_RELIC_ACCOUNT_ID
+              value: {{ required "telemetry.accountId is required" .Values.telemetry.accountId | quote }}
+            - name: NEW_RELIC_LICENSE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.telemetry.licenseSecret }}
+                  key: licenseKey
+          resources:
+            {{- toYaml .Values.telemetry.resources | nindent 12 }}
+{{- end }}
