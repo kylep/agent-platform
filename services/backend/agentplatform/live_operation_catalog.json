@@ -3613,6 +3613,166 @@
       "snapshot_eligible": false
     },
     {
+      "id": "tool.new_relic.attributes@1",
+      "source": "mcp-custom",
+      "tool": "new_relic",
+      "action": "attributes",
+      "category": "service_connector",
+      "effects": [
+        "external_read",
+        "reads_sensitive"
+      ],
+      "output_classification": "private",
+      "view_eligible": false,
+      "reason": "No reviewed human page adapter",
+      "input_schema": null,
+      "output_schema": null,
+      "target_scope": null,
+      "supported_callers": [],
+      "limits": null,
+      "snapshot_eligible": false
+    },
+    {
+      "id": "tool.new_relic.conditions@1",
+      "source": "mcp-custom",
+      "tool": "new_relic",
+      "action": "conditions",
+      "category": "service_connector",
+      "effects": [
+        "external_read",
+        "reads_sensitive"
+      ],
+      "output_classification": "private",
+      "view_eligible": false,
+      "reason": "No reviewed human page adapter",
+      "input_schema": null,
+      "output_schema": null,
+      "target_scope": null,
+      "supported_callers": [],
+      "limits": null,
+      "snapshot_eligible": false
+    },
+    {
+      "id": "tool.new_relic.entities@1",
+      "source": "mcp-custom",
+      "tool": "new_relic",
+      "action": "entities",
+      "category": "service_connector",
+      "effects": [
+        "external_read",
+        "reads_sensitive"
+      ],
+      "output_classification": "private",
+      "view_eligible": false,
+      "reason": "No reviewed human page adapter",
+      "input_schema": null,
+      "output_schema": null,
+      "target_scope": null,
+      "supported_callers": [],
+      "limits": null,
+      "snapshot_eligible": false
+    },
+    {
+      "id": "tool.new_relic.entity@1",
+      "source": "mcp-custom",
+      "tool": "new_relic",
+      "action": "entity",
+      "category": "service_connector",
+      "effects": [
+        "external_read",
+        "reads_sensitive"
+      ],
+      "output_classification": "private",
+      "view_eligible": false,
+      "reason": "No reviewed human page adapter",
+      "input_schema": null,
+      "output_schema": null,
+      "target_scope": null,
+      "supported_callers": [],
+      "limits": null,
+      "snapshot_eligible": false
+    },
+    {
+      "id": "tool.new_relic.event_types@1",
+      "source": "mcp-custom",
+      "tool": "new_relic",
+      "action": "event_types",
+      "category": "service_connector",
+      "effects": [
+        "external_read",
+        "reads_sensitive"
+      ],
+      "output_classification": "private",
+      "view_eligible": false,
+      "reason": "No reviewed human page adapter",
+      "input_schema": null,
+      "output_schema": null,
+      "target_scope": null,
+      "supported_callers": [],
+      "limits": null,
+      "snapshot_eligible": false
+    },
+    {
+      "id": "tool.new_relic.issues@1",
+      "source": "mcp-custom",
+      "tool": "new_relic",
+      "action": "issues",
+      "category": "service_connector",
+      "effects": [
+        "external_read",
+        "reads_sensitive"
+      ],
+      "output_classification": "private",
+      "view_eligible": false,
+      "reason": "No reviewed human page adapter",
+      "input_schema": null,
+      "output_schema": null,
+      "target_scope": null,
+      "supported_callers": [],
+      "limits": null,
+      "snapshot_eligible": false
+    },
+    {
+      "id": "tool.new_relic.logs@1",
+      "source": "mcp-custom",
+      "tool": "new_relic",
+      "action": "logs",
+      "category": "service_connector",
+      "effects": [
+        "external_read",
+        "reads_sensitive"
+      ],
+      "output_classification": "private",
+      "view_eligible": false,
+      "reason": "No reviewed human page adapter",
+      "input_schema": null,
+      "output_schema": null,
+      "target_scope": null,
+      "supported_callers": [],
+      "limits": null,
+      "snapshot_eligible": false
+    },
+    {
+      "id": "tool.new_relic.nrql@1",
+      "source": "mcp-custom",
+      "tool": "new_relic",
+      "action": "nrql",
+      "category": "service_connector",
+      "effects": [
+        "external_read",
+        "reads_sensitive"
+      ],
+      "output_classification": "private",
+      "view_eligible": false,
+      "reason": "No reviewed human page adapter",
+      "input_schema": null,
+      "output_schema": null,
+      "target_scope": null,
+      "supported_callers": [],
+      "limits": null,
+      "snapshot_eligible": false
+    },
+    {
       "id": "tool.prices.call@1",
       "source": "mcp-custom",
       "tool": "prices",
