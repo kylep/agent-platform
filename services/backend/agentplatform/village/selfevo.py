@@ -114,6 +114,9 @@ def _world_trial(world, actor: dict, args: dict):
 
 def install(world) -> None:
     world.register("mark", _world_mark)
+    # The op was in the schema with no handler: every try was refused as "not available yet".
+    world.register("op:mark_moment", lambda w, a, op: (
+        False, "to mark a moment call the tool with action=mark, not an edit_queue op", {}))
     world.register("prompt", _world_noop)
     world.register("trial", _world_trial)
 

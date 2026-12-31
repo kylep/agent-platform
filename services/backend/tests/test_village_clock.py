@@ -209,10 +209,10 @@ async def test_closing_sequence_is_journaled_once_in_order(sf):
     await eng.clock.poll()
     end = T0 + timedelta(minutes=60)
     assert await system_actions(sf) == ["session_open"]
-    now.t = end - timedelta(minutes=10, seconds=1)
+    now.t = end - timedelta(minutes=4, seconds=1)
     await eng.clock.poll()
     assert await system_actions(sf) == ["session_open"]
-    now.t = end - timedelta(minutes=10)
+    now.t = end - timedelta(minutes=4)
     await eng.clock.poll()
     await eng.clock.poll()
     assert await system_actions(sf) == ["session_open", "no_big_jobs"]

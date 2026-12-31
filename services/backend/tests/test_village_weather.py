@@ -12,7 +12,7 @@ def sysc(action, **args):
 
 
 def village(seed=1, length_min=60, **rules):
-    w = World(seed=seed, rules={"players": ["pai"], **rules})
+    w = World(seed=seed, rules={"players": ["pai"], "lively": "off", **rules})   # the show has its own tests
     glue.install_world(w)
     w.apply(sysc("session_open", length_min=length_min))
     return w

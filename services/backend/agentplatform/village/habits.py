@@ -41,7 +41,7 @@ def _loose(w, a: dict, material: str | None = None, radius: int | None = None):
     out = []
     for pid in sorted(w.pieces):
         p = w.pieces[pid]
-        if not p["loc"].startswith("tile:") or p["aside"] or p["split"]:
+        if not p["loc"].startswith("tile:") or p["aside"] or p["split"] or p.get("special"):
             continue
         if material and p["m"] != material:
             continue

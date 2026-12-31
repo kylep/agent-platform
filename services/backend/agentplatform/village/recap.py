@@ -19,15 +19,16 @@ The pure builders take plain dicts so the tests and the routes share them;
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable
 
 from sqlalchemy import func, select
 
 from agentplatform.db import AgentDef, VillageEvent, VillageMark, VillageSession, VillageSnapshot
 
-from .contract import MAP_H, MAP_W, TICK_HZ
+from .contract import MAP_H, MAP_W, STEP_OPS, TICK_HZ
 from .glue import public_view
-from .mapdata import LANDMARKS
+from .mapdata import LANDMARKS, starting_sources
 from .store import CLIP_HALF_WINDOW_TICKS
 
 EMPTY_STRIP = "Nothing new was built last session."
@@ -41,7 +42,7 @@ FRAMES_MAX = 240
 HIGHLIGHT_MAX = 12       # per highlight list; `counts` keeps the true totals
 # Frequent kinds the replay thins (evenly, in SQL) to this many each; every
 # other story kind is kept whole, so a long day never loses its start.
-THIN_KINDS = ("say", "chatter", "step_blocked", "pickup", "drop")
+THIN_KINDS = ("say", "chatter", "step_blocked", "pickup", "drop", "step_started", "step_done")
 THIN_MAX = 400
 # Frames further apart than this make the tweened motion a guess.
 APPROXIMATE_GAP_S = 90
@@ -67,14 +68,25 @@ REPLAY_KINDS = frozenset({
     "shared_meal", "guess_made", "visit_ended", "pull_set", "moment_marked",
     "resident_created", "chatter", "wish_created", "wish_expired", "rain_notice",
     "rain_started", "rain_stopped", "goals_set", "plan_dropped", "step_blocked",
-    "pickup", "drop",
+    "pickup", "drop", "act_started", "gift_given", "prize_found", "prize_taken", "celebration",
+    "step_started", "step_done",
 })
 DATA_KEYS = ("object", "kind", "x", "y", "together", "reply", "material", "level")
 # More keys, only for the kinds whose emitter is known to put plain ids there.
 KIND_DATA_KEYS = {"pickup": ("from", "piece"), "drop": ("pieces", "materials"),
-                  "piece_placed": ("slot",)}
+                  "project_started": ("project", "size", "slots"), "guess_resolved": ("ok",),
+                  "step_started": ("op", "target"), "step_done": ("op", "target"),
+                  "piece_placed": ("slot", "helper"), "act_started": ("act",),
+                  "gift_given": ("to", "materials", "pieces", "swap"), "prize_found": ("piece",),
+                  "prize_taken": ("piece",), "celebration": ("objects", "lit")}
 # Sent without their sentence, so they never crowd the replay's captions.
-WORDLESS_KINDS = frozenset({"pickup", "drop"})
+STEP_KINDS = frozenset({"step_started", "step_done"})
+WORDLESS_KINDS = frozenset({"pickup", "drop"}) | STEP_KINDS
+# A step's target and id are the planner's own strings: only ids and places the
+# world made leave, whatever the stored row says.
+_TARGET_RE = re.compile(r"o\d+|tile:\d{1,2},\d{1,2}")
+_SOURCES = starting_sources()
+_TARGETS = frozenset({*LANDMARKS, *(s["id"] for s in _SOURCES)})
 
 
 # --- rows → plain public dicts ---------------------------------------------------------
@@ -83,8 +95,14 @@ def public_event(e: Any) -> dict[str, Any]:
     get = (lambda k: e.get(k)) if isinstance(e, dict) else (lambda k: getattr(e, k, None))
     data, kind = get("data") or {}, get("kind")
     keys = DATA_KEYS + KIND_DATA_KEYS.get(kind, ())
+    step = kind in STEP_KINDS
+    if step:
+        target = data.get("target")
+        ok = isinstance(target, str) and (target in _TARGETS or _TARGET_RE.fullmatch(target))
+        keys, data = ("op", "target"), {"op": data.get("op") if data.get("op") in STEP_OPS else None,
+                                        "target": target if ok else None}
     return {"seq": get("seq"), "tick": int(get("tick") or 0), "kind": kind,
-            "actor": get("actor"), "subjects": list(get("subjects") or []),
+            "actor": get("actor"), "subjects": [] if step else list(get("subjects") or []),
             "public_text": None if kind in WORDLESS_KINDS else get("public_text"),
             "data": {k: data[k] for k in keys if k in data}}
 
@@ -275,21 +293,31 @@ def replay_frame(state: dict[str, Any], tick: int) -> dict[str, Any]:
     return _frame({"tick": tick, "kind": "replay", "state": state})
 
 
+# What lies on the ground, kept small: a source is its id and how much is left (where
+# it stands never changes: the replay's own `sources`). None in frames saved before
+# 2026-12-31.
+GROUND_KEYS = ("loose", "sources", "paths", "pond")
+
+
 def _frame(snap: dict[str, Any]) -> dict[str, Any]:
     state = snap.get("state")
     tick = int(snap.get("tick") or 0)
     if isinstance(state, dict) and isinstance(state.get("frame"), dict):
-        return {**state["frame"], "tick": tick, "kind": snap.get("kind")}
+        return {**dict.fromkeys(GROUND_KEYS), **state["frame"], "tick": tick, "kind": snap.get("kind")}
     view = _view(state)
     if view is None:
         return {"tick": tick, "kind": snap.get("kind"), "characters": [], "residents": [],
-                "objects": [], "weather": None}
+                "objects": [], "weather": None, **dict.fromkeys(GROUND_KEYS)}
     keep = ("id", "name", "x", "y", "now", "say", "blocked_reason", "thinking", "owner", "wish",
             "role", "carry", "cart")
     return {"tick": tick, "kind": snap.get("kind"),
             "characters": [{k: a.get(k) for k in keep} for a in view["characters"]],
             "residents": [{k: a.get(k) for k in keep} for a in view["residents"]],
-            "objects": view["objects"], "weather": view["weather"]}
+            "objects": view["objects"], "weather": view["weather"],
+            "loose": [{k: p[k] for k in ("id", "m", "x", "y", "special") if p.get(k) is not None}
+                      for p in view["loose"]],
+            "sources": {x["id"]: x["amount"] for x in view["sources"]},
+            "paths": view["paths"], "pond": view["pond"]}
 
 
 def _sample(snaps: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
@@ -335,6 +363,8 @@ def build_replay(session: dict[str, Any], events: Iterable[Any], snapshots: Iter
     return {"session": session, "recap": rc, "tick_start": start, "tick_end": end,
             "approximate": max_gap_s > APPROXIMATE_GAP_S, "max_gap_s": max_gap_s,
             "map": {"w": MAP_W, "h": MAP_H}, "places": {k: list(v) for k, v in sorted(LANDMARKS.items())},
+            "sources": [{"id": x["id"], "kind": x["kind"], "material": x["m"], "x": x["x"], "y": x["y"]}
+                        for x in _SOURCES],
             "faces": faces or {},
             "frames": frames, "events": story, "moments": moments(marks), "plan": plan,
             "new_objects": new}

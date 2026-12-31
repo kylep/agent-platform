@@ -9,7 +9,8 @@ Order of preference each time an actor is free:
 """
 from . import habits as H
 from . import hands
-from .contract import (LIMITS, MATERIALS, STEP_OPS, TICK_HZ, CommandResult, Step)
+from . import lively
+from .contract import LIMITS, MATERIALS, STEP_OPS, CommandResult, Step
 from .materials import MATERIAL_SET, secs
 
 RETRY_TICKS = secs(5)
@@ -74,7 +75,7 @@ def _finish(w, a: dict, s: dict, state: str, reason: str | None = None):
     text = {"done": f"{a['name']} finished: {describe_step(s)}",
             "failed": f"{a['name']} gave up: {describe_step(s)} ({reason})",
             "skipped": f"{a['name']} skipped: {describe_step(s)}"}[state]
-    w.emit(kind, a["id"], [s["id"]], text, {"step": s["id"], "reason": reason, "op": s.get("op")})
+    w.emit(kind, a["id"], [s["id"]], text, {"step": s["id"], "reason": reason, "op": s.get("op"), "target": w.step_target(s)})
 
 
 def release(w, a: dict) -> None:
@@ -165,6 +166,16 @@ def _normalize_all(w, a, raws, taken: set[str]) -> tuple[list[dict] | None, str 
     return out, None
 
 
+def _fresh_ids(a: dict, raws: list[dict], taken: set[str]) -> list[dict]:
+    """A planner that reuses an old step id (Olu lost 5 whole edits to one on
+    2026-12-31) gets a new id for that step, and its own deps follow it."""
+    new = {r["id"]: "" for r in raws if r.get("id") in taken}
+    for old in new:
+        new[old] = _new_id(a)
+    return [{**r, "id": new.get(r.get("id"), r.get("id")) or "",
+             "deps": [new.get(d, d) for d in r.get("deps") or []]} for r in raws] if new else raws
+
+
 def edit_queue(w, a: dict, args: dict) -> CommandResult:
     """Apply an `edit_queue` call's ops in order; each op stands alone (§5.2)."""
     if args.get("base_version") != a["queue_version"]:
@@ -202,9 +213,12 @@ def _edit_op(w, a: dict, op: dict):
             if target is None:
                 return False, f"no step '{op['step_id']}' in the list", {}
             taken.discard(target["id"])
-        new, why = _normalize_all(w, a, op["steps"], taken)
+        new, why = _normalize_all(w, a, _fresh_ids(a, op["steps"], taken), taken)
         if new is None:
             return False, why, {}
+        asked, new = len(new), lively.trim_idle(w, a, new)
+        if asked and not new and name != "replace":
+            return False, "one rest at a time: add something a viewer can see (see `show`)", {}
         if len(q) + len(new) - (1 if name == "replace" else 0) > QUEUE_CAP:
             return False, "the list is full", {}
         if name == "append":
@@ -283,6 +297,14 @@ def _drop_plan(w, a: dict, op: dict):
     return True, None, {"_queue": bool(gone), "removed": [s["id"] for s in gone]}
 
 
+def next_up(w, a: dict, raw: dict) -> None:
+    """One step right after what the hands are doing now (a visit someone waits for)."""
+    new, _ = _normalize_all(w, a, [raw], {s["id"] for s in a["queue"]} | set(a["finished"]))
+    at = next((i + 1 for i, s in enumerate(a["queue"]) if s["state"] == "active"), 0)
+    a["queue"][at:at] = new or []
+    a["queue_version"] += 1
+
+
 def prepend(w, a: dict, raws: list[dict]) -> None:
     """Put steps at the front of the list (system closing commands)."""
     new, _ = _normalize_all(w, a, raws, {s["id"] for s in a["queue"]} | set(a["finished"]))
@@ -327,7 +349,7 @@ def refresh(w, a: dict) -> None:
                 _set_state(w, a, s, "queued")
         elif reason == "paused for rain":
             s["blocked_since"] = w.tick     # a rain pause never counts toward giving up
-        elif w.tick - s["blocked_since"] >= LIMITS["give_up_blocked_s"] * TICK_HZ:
+        elif w.tick - s["blocked_since"] >= lively.give_up_after(w, s):
             _finish(w, a, s, "failed", f"blocked too long: {s['blocked_reason']}")
         elif reason != s["blocked_reason"] or who != a["wait_on"].get(s["id"]):
             _set_state(w, a, s, "blocked", reason, who)
@@ -371,7 +393,7 @@ def _start(w, a: dict, s: dict, habit: bool) -> None:
     a["say"] = s.get("say") or ""
     if not _quiet(a, habit):
         w.emit("step_started", a["id"], [s["id"]], f"{a['name']}: {describe_step(s)}",
-               {"step": s["id"], "op": s["op"], "habit": habit})
+               {"step": s["id"], "op": s["op"], "habit": habit, "target": w.step_target(s)})
     if s.get("guess"):
         w.emit("guess_made", a["id"], [s["id"]], f"{a['name']} has a hunch: {s['guess']}",
                {"step": s["id"], "guess": s["guess"]})
@@ -387,7 +409,35 @@ def _cool(w, a: dict) -> None:
     idx = a.get("habit_idx")
     if idx is not None:
         a.setdefault("habit_cool", {})[str(idx)] = w.tick + HABIT_COOL_TICKS
+    elif a["kind"] == "character":
+        a["spare_cool"] = w.tick + lively.SPARE_COOL
     a["habit_steps"], a["habit"], a["habit_idx"] = [], None, None
+
+
+IDLE_HABITS = ("rest_at", "walk_path")
+
+
+def _spare(w, a: dict) -> None:
+    """Spare-time building (lively.py) runs like a habit: after habits that do
+    something (harvest, repair, fetch), before ones that only rest or stroll."""
+    if lively.show(w) is None or a["kind"] != "character":
+        return
+    cool = {int(k) for k, t in (a.get("habit_cool") or {}).items() if t > w.tick}
+    resting = {i for i, h in enumerate(a["habits"]) if h["do"]["kind"] in IDLE_HABITS}
+    if H.choose(w, a, skip=cool | resting) is not None:
+        return
+    got = lively.spare_work(w, a)
+    if got is None:
+        return
+    label, raw = got
+    steps = H._steps(a, raw)
+    if not hands.precheck(w, a, steps[0], True)[0]:
+        a["spare_cool"] = w.tick + lively.SPARE_COOL
+        return
+    a["habit_steps"], a["habit"], a["habit_idx"] = steps, label, None
+    if a.get("habit_label") != label:
+        w.emit("habit_started", a["id"], [], f"{a['name']}: {label}", {"habit": None, "label": label})
+    a["habit_label"] = label
 
 
 def _handle(w, a: dict, s: dict, res, habit: bool) -> None:
@@ -399,7 +449,7 @@ def _handle(w, a: dict, s: dict, res, habit: bool) -> None:
             a["habit_steps"].pop(0)
             if not _quiet(a, habit):
                 w.emit("step_done", a["id"], [s["id"]], f"{a['name']} finished: {describe_step(s)}",
-                       {"step": s["id"], "habit": True})
+                       {"step": s["id"], "habit": True, "op": s["op"], "target": w.step_target(s)})
         else:
             _finish(w, a, s, "done")
         return
@@ -439,6 +489,8 @@ def advance(w, a: dict, strict_habit: bool = True) -> None:
                 a["caption"] = describe_step(s)
             _start(w, a, s, False)
         else:
+            if not a["habit_steps"]:
+                _spare(w, a)
             if not a["habit_steps"] and a["habits"]:
                 cool = {k: t for k, t in (a.get("habit_cool") or {}).items() if t > w.tick}
                 a["habit_cool"] = cool
