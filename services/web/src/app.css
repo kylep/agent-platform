@@ -1986,7 +1986,7 @@ a.relay-action { color: var(--ds-link); }
   position: absolute; left: 16px; bottom: 16px; width: min(420px, 34vw); height: 210px; overflow-y: auto; padding: 8px 12px;
   border-radius: 6px; background: color-mix(in srgb, var(--ds-canvas) 62%, transparent); color: var(--ds-text);
   font-size: 14px; line-height: 1.45; scrollbar-width: thin; scrollbar-color: var(--ds-border) transparent;
-  mask-image: linear-gradient(transparent, black 28px); overscroll-behavior: contain;
+  mask-image: linear-gradient(transparent, black 28px); overscroll-behavior: contain; display: flex; flex-direction: column;
 }
 .village-chat p { margin: 0 0 2px; overflow-wrap: anywhere; }
 .village-chat p:first-child { margin-top: auto; padding-top: 24px; }
