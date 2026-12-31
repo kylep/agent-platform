@@ -1,3 +1,4 @@
+import { models, populate } from './catalogue'
 import { Vector3 } from 'three'
 import { createStage, createWorld } from './index'
 import type { SceneModel, ObjectView } from '../types'
@@ -8,6 +9,20 @@ const world = createWorld(terrain)
 stage.scene.add(world.root)
 const focus = new Vector3()
 const views: Record<string, number[]> = {
+  town: [-6.04, 4.02, 12.014, -7.51, .302, .24, 27],
+  street: [-6.01, 3.456, 11.18, -7.44, .432, .09, 25],
+  roofs: [-4.81, 11.46, 10.11, -7.537, .16, -.413, 37],
+  bakery: [-5.16, 1.746, .08, -6.669, .511, -5.37, 16],
+  green: [-7.64, 1.58, 6.93, -7.617, .404, -.066, 24],
+  lane: [-8.264, 1.47, 8.84, -6.94, .49, 1.73, 22],
+  terrace: [-6.435, 2.621, 3.316, -7.64, .444, -2.981, 26],
+  parade: [-5.461, 2.118, 9.436, -7.38, .462, 1.15, 28],
+  quay: [-7.911, 1.24, 9.08, -6.856, .548, 4.03, 18],
+  carry: [2.18, 1.22, 7.33, 1.24, .966, 1.67, 24],
+  banquet: [3.07, 3.468, 8.01, 0, 1.39, 0, 26],
+  concert: [2.432, 2.053, 9.456, 0, 2.12, 0, 30],
+  orrery: [3.421, 2.402, 10.98, 0, 2.354, 0, 30],
+  wishes: [3.266, 2.12, 8.772, 0, 1.732, 0, 29],
   beacon: [3.21, 2.55, 9.26, .14, 1.91, -.14, 30],
   friends: [1.17, 1.37, 6.56, -.147, .964, 1.39, 30],
   portrait: [1.48, 1.49, 5.91, 1.24, .92, 1.6, 28],
@@ -52,7 +67,7 @@ const mode = params.get('mode')
 if (mode === 'party' || mode === 'site') {
   const tower = add('ornament', 0, 0, 0, null, 12)
   tower.centrepiece = true
-  tower.design = 'lantern_tower'
+  tower.design = params.get('centre') ?? 'lantern_tower'
   if (mode === 'site') {
     tower.ready = false
     tower.slots.forEach((p, i) => p.filled = i < Number(params.get('built') ?? 1))
@@ -75,7 +90,9 @@ if (mode === 'stress') {
     if (kind === 'ornament') o.theme = i % 3 ? 'tiny' : 'flag'
   }
 }
-const stats = { ready: false, calls: 0, triangles: 0, stage, world, model, view, draw }
+function exhibit(d: string) { populate(model, d, views) }
+if (mode === 'town' || mode === 'crowd') exhibit(mode)
+const stats = { exhibit, models, ready: false, calls: 0, triangles: 0, stage, world, model, view, draw }
 export type Preview = typeof stats
 Object.assign(window, { __scene: stats })
 function view(name: string, hour = Number(params.get('tod') ?? 10.7), rain = raining) {

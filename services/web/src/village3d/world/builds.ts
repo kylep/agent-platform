@@ -5,6 +5,7 @@ import { halo, lamp, strand } from './festival'
 import { cos, PI, sin, tau, type Studio } from './studio'
 
 export interface Assembly {
+  ready: boolean
   b: Studio
   part(i: number, total: number, base?: number): number
   end(): void
@@ -147,7 +148,7 @@ export function decorate(b: Studio, o: ObjectView, h: number, t: number) {
     b.piece('star', c.butter, 0, y, 0, .161, .161, .161, 'glow', .142, t * 1.047)
     halo(b, 0, y, 0, .64)
   }
-  if (o.lit && o.centrepiece && o.ready) {
+  if (o.lit && o.centrepiece && o.ready && (!o.design || o.design === 'lantern_tower')) {
     for (let j = 0; j < 12; j++) {
       const a = j * PI / 6
       const x = .633 * sin(a), z = .633 * cos(a)
@@ -155,8 +156,14 @@ export function decorate(b: Studio, o: ObjectView, h: number, t: number) {
       halo(b, x, .767, z, .245)
     }
   }
-  if (o.lit && o.theme === 'tiny') {
-    strand(b, -.342, .556, .31, .342, .556, .31, .072, 7, .024, 0)
+  if (o.theme === 'tiny' || o.design?.startsWith('tiny_')) return
+  if (o.lit && o.design && !o.centrepiece) {
+    const y = Math.min(.34, h * .35)
+    strand(b, -.453, y, .453, .453, y, .453, .079, 7, .032, 0)
+    for (let k = -1; k <= 1; k += 2) {
+      b.piece('pole', c.wood, .453 * k, y * .5, .453, .019, y, .019)
+      lamp(b, .453 * k, y + .089, .453, .073, 1)
+    }
     return
   }
   if (o.lit && !o.centrepiece) {
@@ -172,10 +179,10 @@ export function decorate(b: Studio, o: ObjectView, h: number, t: number) {
 }
 
 // Painted houses on little mossy islands, all at the same dollhouse scale.
-export function miniature({ b, part, end }: Assembly, o: ObjectView, accent: number, t: number) {
-  const mill = o.design === 'tiny_mill' || (!o.design && o.kind === 'ornament' && o.slots.length === 6)
-  const well = o.design === 'tiny_well' || (!o.design && o.kind === 'ornament' && o.slots.length === 4)
-  const stall = o.design === 'tiny_market_stall' || (!o.design && o.kind === 'chest')
+export function miniature({ b, part, end }: Assembly, o: ObjectView, accent: number, t: number, d: string) {
+  const mill = d === 'tiny_mill' || (d === 'tiny' && o.kind === 'ornament' && o.slots.length === 6)
+  const well = d === 'tiny_well' || (d === 'tiny' && o.kind === 'ornament' && o.slots.length === 4)
+  const stall = d === 'tiny_market_stall' || (d === 'tiny' && o.kind === 'chest')
   const ready = o.ready && !o.broken, roof = mill ? c.scarlet : accent
   part(0, 8)
   b.piece('ball', c.fern, 0, .036, 0, .531, .094, .463)
@@ -185,6 +192,10 @@ export function miniature({ b, part, end }: Assembly, o: ObjectView, accent: num
   if (well) {
     b.piece('pole', c.stones[3], 0, .226, 0, .315, .223, .315)
     b.piece('pole', c.lake, 0, .342, 0, .268, .02, .268, 'glaze')
+    for (let j = 0; j < 10; j++) {
+      const a = PI * j / 5
+      b.piece('box', c.stones[j % 4], .287 * sin(a), .334, .287 * cos(a), .18, .083, .087, 'clay', 0, a)
+    }
   } else if (stall) b.piece('box', c.tan, 0, .231, 0, .69, .235, .47)
   else b.piece('box', c.plaster, 0, mill ? .431 : .339, 0, mill ? .44 : .649, mill ? .67 : .46, .477)
   end()
@@ -204,7 +215,10 @@ export function miniature({ b, part, end }: Assembly, o: ObjectView, accent: num
   if (well) {
     b.link(c.bark, -.294, .518, -.08, .294, .518, -.08, .024)
     b.piece('pole', c.honey, 0, .438, -.081, .079, .117, .079)
-  } else if (!stall) {
+    b.piece('ring', c.brass, 0, .486, -.081, .075)
+  } else if (stall) {
+    b.piece('box', c.cut, 0, .309, .234, .718, .067, .081)
+  } else {
     b.piece('box', accent, 0, .236, .261, .133, .239, .052)
     b.piece('bud', c.honey, .044, .232, .291, .02)
   }
@@ -234,7 +248,7 @@ export function miniature({ b, part, end }: Assembly, o: ObjectView, accent: num
     b.piece('box', c.linen, .167, .911, -.079, .164, .071, .162)
     if (ready) for (let j = 0; j < 3; j++) {
       const u = (t * .43 + j / 3) % 1
-      b.piece('bud', c.milk, .167 + u * u * .29, 1 + u * .44, -.081, .064 * sin(PI * u))
+      b.piece('bud', c.milk, .167 + u * u * .29, .988 + u * .173, -.081, .064 * sin(PI * u))
     }
   }
   end()

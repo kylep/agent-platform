@@ -161,6 +161,7 @@ export default function VillageScene() {
       {goal && <GoalCard goal={goal} />}
       <div className="village-film-bar">
         {mode === "live" && <span className="village-film-live">Live</span>}
+        {mode === "replay" && <span className="village-film-replay" title="The last session, on a loop">Replay</span>}
         {PLAYERS.map((p) => (
           <Button key={p.id} size="sm" variant={following === p.id ? "primary" : "secondary"}
                   aria-pressed={following === p.id} aria-label={`Follow ${p.name}`} title={p.name}

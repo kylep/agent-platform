@@ -2,7 +2,7 @@
 import type { Preview } from './dev'
 import type { Material } from '../types'
 import type { InstancedMesh } from 'three'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { env, argv } from 'node:process'
 import { chromium } from 'playwright'
 import { strict as assert } from 'node:assert'
@@ -17,6 +17,55 @@ try {
   page.on('pageerror', e => { console.error(e.message); errors.push(e.message) })
   await page.goto((env.ORIGIN ?? 'http://127.0.0.1:5173') + '/src/village3d/world/dev.html?t=3&' + (env.PARAMS ?? ''))
   await page.waitForFunction(() => window.__scene?.ready, null, { timeout: 20000 })
+  if (env.SHEET) {
+    const png = await page.evaluate((ideas) => {
+      const s = window.__scene
+      const names = ideas ? ideas.split(',') : s.models
+      const sheet = document.createElement('canvas')
+      const ctx = sheet.getContext('2d')!
+      const w = innerWidth, h = innerHeight, gap = Math.round(w * .018)
+      sheet.width = (w + gap) * 5 + gap
+      sheet.height = (h + gap) * Math.ceil(names.length / 5) + gap
+      ctx.fillStyle = 'linen'
+      ctx.fillRect(0, 0, sheet.width, sheet.height)
+      for (const [j, d] of names.entries()) {
+        s.exhibit(d)
+        s.view(d === 'street' ? 'street' : 'catalogue')
+        s.draw(3); s.draw(3.1)
+        const o = s.model.objects[0]
+        const x = (w + gap) * (j % 5) + gap, y = (h + gap) * Math.floor(j / 5) + gap
+        ctx.save()
+        ctx.beginPath(); ctx.roundRect(x, y, w, h, gap * 1.33); ctx.clip()
+        ctx.drawImage(s.stage.renderer.domElement, x, y, w, h)
+        ctx.restore()
+        if (o && d !== 'street') {
+          o.ready = false
+          for (const slot of o.slots) slot.filled = false
+          s.draw(3.2)
+          function outlines() {
+            let count = 0
+            s.world.root.traverse(obj => {
+              const m = obj as InstancedMesh
+              if (m.visible && m.isInstancedMesh && !Array.isArray(m.material) && m.material.name === 'ghost') count += m.count
+            })
+            return count
+          }
+          let last = outlines()
+          for (const slot of o.slots) {
+            slot.filled = true; s.draw(3.24)
+            const now = outlines()
+            if (now >= last) throw Error('missing stage ' + d + ' ' + o.slots.indexOf(slot))
+            last = now
+          }
+          if (last) throw Error('outlines after completion ' + d)
+        }
+      }
+      return sheet.toDataURL()
+    }, env.IDEAS ?? '')
+    assert.deepEqual(errors, [])
+    writeFileSync(env.OUT + '/' + env.SHEET + '.png', Buffer.from(png.split(',')[1], 'base64'))
+    console.log('Sheet rendered and all construction stages passed')
+  }
   if (env.TEST) console.log(await page.evaluate(() => {
     const s = window.__scene, m = s.model, w = s.world
     const assert = (ok: unknown, what: string) => { if (!ok) throw Error(what) }
@@ -145,8 +194,46 @@ try {
       actor.update(.05)
     }
   }, env.CAST)
+  if (env.HAND) await page.evaluate(async d => {
+    const path = '/src/village3d/characters/index.ts'
+    const { createCharacter, loadCharacters } = await import(path)
+    await loadCharacters()
+    const s = window.__scene
+    s.exhibit(d)
+    s.draw(2.8)
+    s.model.loose.length = 0
+    const x = 1.24, z = 1.6
+    const actor = createCharacter('kai', { glyphs: false })
+    actor.root.scale.multiplyScalar(.8)
+    actor.root.position.set(x, s.world.ground.heightAt(x, z), z)
+    actor.root.rotation.y = .15
+    actor.setCarry('stone')
+    actor.setEmotion('happy')
+    actor.setMotion('idle')
+    for (let i = 0; i < 18; i++)actor.update(.03)
+    s.stage.scene.add(actor.root)
+    s.model.actors.push({ id: 'kai', kind: 'character', x, z, heading: .15, speed: 0, motion: 'idle', emotion: 'happy', carry: 'stone', want: null, lookAt: null, asleep: false })
+    s.model.cues.push({ actor: 'kai', at: 3, type: 'prize', x, z, interest: 1 })
+    s.draw(3)
+    s.model.cues.length = 0
+    s.draw(3.03)
+    const item = actor.root.getObjectByName('item_stone')
+    if (!item || item.visible) throw Error('prize did not replace carried stone')
+    s.model.actors[0].carry = null
+    s.draw(3.05)
+    if (!item.visible) throw Error('carried material was not restored')
+    s.exhibit(d)
+    s.draw(3.055)
+    s.model.loose.length = 0
+    s.model.actors[0].carry = 'stone'
+    s.model.cues.push({ actor: 'kai', at: 3.06, type: 'prize', x, z, interest: 1 })
+    s.draw(3.06)
+    s.model.cues.length = 0
+    s.draw(3.08)
+    if (item.visible) throw Error('second pickup failed')
+  }, env.HAND)
   const cameras = argv.length > 2 ? argv.slice(2) : ['hero', 'garden', 'square', 'pond', 'workshop', 'woods', 'aerial']
-  for (const key of cameras) {
+  for (const key of env.SHEET ? [] : cameras) {
     const stats = await page.evaluate(key => {
       const [cam, hour, rain] = key.split('-')
       const s = window.__scene

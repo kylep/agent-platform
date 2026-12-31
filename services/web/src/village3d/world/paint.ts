@@ -68,6 +68,22 @@ export function paint(color: T.ColorRepresentation | T.Material, style = 'clay')
     s.fragmentShader = uniforms + s.fragmentShader
       .replace('#include <shadowmap_pars_fragment>', '#include <shadowmap_pars_fragment>\n#include <shadowmask_pars_fragment>')
       .replace(/#include <lights_lambert_fragment>[\s\S]*?#include <opaque_fragment>/, `
+      ${style === 'meadow' || style === 'water' ? '' : `
+        // Whatever stands between the lens and the subject melts away.
+        vec3 axis=focusPoint-cameraPosition, off=wp-cameraPosition;
+        float span=length(axis), along=dot(off,axis)/span;
+        float away=length(off-axis*(along/span))/max(.01,along);
+        float melt=(1.-smoothstep(.19,.33,away))*(1.-smoothstep(span*${leaf ? '.9' : '.76'},span*${leaf ? '1.04' : '.9'},along))*smoothstep(-.55,.05,wp.y-focusPoint.y);
+        ${leaf ? 'melt=max(melt,(1.-smoothstep(1.,2.1,length(wp-focusPoint)))*smoothstep(-.7,-.2,wp.y-focusPoint.y));' : ''}
+        melt=max(melt,1.-smoothstep(1.9,3.7,along));
+        // A low lens on Kai's street sees the whole miniature block as its subject.
+        // Keep the toys and paving solid while full-size trees still yield to the lens.
+        if(focusPoint.y<.8 && wp.y<1.24 && wp.x> -10.4 && wp.x< -4.8 &&
+           wp.z> -6.2 && wp.z<5.3 && along>2.) melt=0.;
+        // On a portrait of a landmark its near eave belongs to the subject.
+        if(length(focusPoint.xz-beacon.xz)<.82 && length(wp.xz-beacon.xz)<2.02 && along>2.) melt=0.;
+        if(melt>fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837))))+.004) discard;
+      `}
       vec3 n=normalize((vec4(normal,0.)*viewMatrix).xyz);
       vec3 v=normalize(cameraPosition-wp);
       vec3 albedo=diffuseColor.rgb;

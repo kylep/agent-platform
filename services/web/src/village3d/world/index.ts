@@ -7,6 +7,7 @@ import { greenery, wilds } from './grove'
 import { village, outskirts, sails } from './village'
 import { abs, cos, ease, max, min, PI, reset, sin, Studio } from './studio'
 import { sun as sunlight, milk, steel, evening, twilight } from './palette'
+import { prizeTracker } from './prizes'
 import { buildings } from './objects'
 import { festival } from './festival'
 import { life } from './life'
@@ -44,6 +45,7 @@ export function createWorld(terrain: string[]): World {
   const millY = outskirts(scenery, g)
   scenery.reserve()
   const props = buildings(scenery, g)
+  const prizes = prizeTracker(scenery,g)
   const motion = life(root, scenery, g, smoke)
   const cool = new T.Color(twilight), warm = new T.Color(evening)
   let hour = 10.7
@@ -89,6 +91,7 @@ export function createWorld(terrain: string[]): World {
     }
     festival(scenery)
     props.update(dt, model)
+    prizes.update(model)
     motion.update(model)
     sails(scenery, millY, model.time)
   }
@@ -102,10 +105,11 @@ export function createWorld(terrain: string[]): World {
     }
     sun.target.position.copy(focus)
     sun.position.copy(focus).addScaledVector(air.sunDir.value, 67)
+    prizes.prepare(root.parent)
     scenery.prepare(camera)
   }
   function dispose() {
-    scenery.dispose(); motion.dispose(); g.dispose()
+    prizes.release(); scenery.dispose(); motion.dispose(); g.dispose()
     dome.geometry.dispose(); dome.material.dispose(); sun.shadow.dispose()
     delete root.userData.prepare
     root.removeFromParent(); root.clear()

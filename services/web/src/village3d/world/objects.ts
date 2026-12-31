@@ -2,8 +2,9 @@ import { Vector3 } from 'three'
 import type { Material, ObjectView, SceneModel } from '../types'
 import * as c from './palette'
 import { air } from './paint'
-import { decorate, flag, miniature, site, tower } from './builds'
-import { halo } from './festival'
+import { decorate, site } from './builds'
+import { design, drawDesign, heightOf } from './designs'
+import { lane } from './town'
 import { bluebird } from './life'
 import { orchard, cattails } from './grove'
 import { type Land, pave } from './land'
@@ -60,7 +61,7 @@ function bundle(b: Studio, m: Material) {
 }
 
 function track() {
-  return { id: '', seed: 0, pos: new Vector3(), filled: 0, times: new Float32Array(32) }
+  return { id: '', seed: 0, ready: false, finished: -100, pos: new Vector3(), filled: 0, times: new Float32Array(32) }
 }
 type Track = ReturnType<typeof track>
 export function buildings(b: Studio, g: Land) {
@@ -87,8 +88,8 @@ export function buildings(b: Studio, g: Land) {
     return current.colour && i >= parts / 2 ? accent : s?.m ? tint[s.m] : base
   }
   function end() { b.pop(); b.ghost = false }
-  const assembly = { b, part, end }
-  function construct(o: ObjectView) {
+  const assembly = { b, part, end, ready: false }
+  function construct(o: ObjectView, d = '') {
     const ready = o.ready && !o.broken, kind = o.kind
     const seed = state.seed, detailed = b.detail(o.x, state.pos.y, o.z)
     accent = (o.colour && c.colours[o.colour]) || (o.centrepiece ? c.turquoise : c.lacquer[seed % c.lacquer.length])
@@ -96,9 +97,11 @@ export function buildings(b: Studio, g: Land) {
     let parts = 4
     let color: number
     b.ao(0, .015, 0, kind === 'garden_bed' ? 1.51 : 1.27, kind === 'footbridge' ? 1.87 : .92)
-    if (o.centrepiece) return tower(assembly, accent, time)
-    if (o.theme === 'tiny') return miniature(assembly, o, accent, time)
-    if (o.theme === 'flag') return flag(assembly, accent, seed, time)
+    assembly.ready = ready
+    if (d && drawDesign(assembly, o, d, accent, seed, time)) {
+      if (o.cracked || o.broken) for (let i = 0; i < 5; i++) b.piece('board', i % 2 ? c.tan : c.wood, rand(-.562, .562), .083, rand(.348, .73), .217, .065, .056, 'clay', .32, rand(0, tau))
+      return
+    }
     switch (kind) {
       case 'garden_bed':
         part(0, 4)
@@ -260,6 +263,10 @@ export function buildings(b: Studio, g: Land) {
         if (ready) {
           b.piece('bud', c.ink, 0, 1.047, .256, .121, .121, .027)
           b.link(c.cut, 0, .891, .261, 0, .891, .47, .026)
+          if (seed % 3 === 1) b.piece('star', c.honey, 0, 1.335, .336, .118)
+          if (seed % 3 === 2) b.piece('banner', accent, 0, 1.61, 0, .453, .217, .344, 'silk')
+          if (seed % 3 === 2) b.piece('pole', c.tan, 0, 1.556, 0, .023, .341, .023)
+          if (seed % 3 === 0) bluebird(b, time, 0, .928, .364, .32)
         }
     }
     if (o.slots.length > parts && (detailed || !ready)) {
@@ -296,7 +303,7 @@ export function buildings(b: Studio, g: Land) {
       }
       const fresh = state.id !== o.id
       if (fresh) {
-        state.times.fill(-100); state.id = o.id; state.filled = 0
+        state.ready = o.ready; state.finished = -100; state.times.fill(-100); state.id = o.id; state.filled = 0
         let seed = 2522
         for (let k = 0; k < o.id.length; k++) seed = (Math.imul(seed, 31) + o.id.charCodeAt(k)) >>> 0
         state.seed = seed
@@ -306,17 +313,30 @@ export function buildings(b: Studio, g: Land) {
         bits |= 1 << j
         if (!fresh && !(state.filled & (1 << j))) state.times[j] = time
       }
+      if (o.ready && !state.ready) state.finished = time
+      state.ready = o.ready
       state.filled = bits
       const cross = o.kind === 'footbridge', y = cross ? 0 : g.heightAt(o.x, o.z)
       bridge ||= cross
-      const height = o.centrepiece ? 4.39 : o.theme === 'tiny' ? 1 : o.theme === 'flag' ? 2.46 + state.seed % 5 * .1 : heights[o.kind] ?? 1.5
+      const d = design(o)
+      const height = heightOf(d, state.seed) ?? heights[o.kind] ?? 1.5
+      if (d.startsWith('tiny') && o.ready) lane(b, m.objects, i)
       state.pos.set(o.x, y + height * (o.broken ? .61 : 1), o.z)
       reset(state.seed)
       b.push(o.x, y, o.z, o.rotation)
       if (height > 1.53) b.obstruction(o.centrepiece ? .77 : o.theme ? .294 : .96, height)
       if (!o.ready && !cross) site(b, o)
-      current = o; construct(o)
+      current = o; construct(o, d)
       decorate(b, o, height, time)
+      const u = (time - state.finished) / .88
+      if (o.ready && u >= 0 && u < 1) {
+        const r = (o.centrepiece ? 1.6 : o.theme === 'tiny' ? .47 : .823) * (.65 + .48 * u)
+        for (let j = 0; j < 8; j++) {
+          const angle = j * PI / 4 + .52 * u
+          const size = .089 * sin(PI * u) * (.8 + .3 * cos(j * 3))
+          b.piece('star', j % 2 ? c.butter : c.milk, r * sin(angle), height * (.43 + .57 * u) + .142 * cos(j * 4), r * cos(angle), size, size, size, 'glow', angle)
+        }
+      }
       b.pop()
     }
     if (!bridge && m.bridge) {
@@ -349,11 +369,7 @@ export function buildings(b: Studio, g: Land) {
       const p = m.loose[i]
       b.push(p.x, g.heightAt(p.x, p.z), p.z, i * 2.4)
       b.ao(0, .014, 0, .55, .467)
-      if (p.special) {
-        const h = .259 + .074 * sin(time * 2.094 + i)
-        b.piece('star', c.butter, 0, h, 0, .228, .228, .228, 'glow', .242, time)
-        halo(b, 0, h, 0, .704)
-      } else bundle(b, p.m)
+      if (!p.special) bundle(b, p.m)
       b.pop()
     }
     reset(712)

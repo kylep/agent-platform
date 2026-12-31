@@ -78,13 +78,14 @@ function kit() {
   const pennant = new T.ConeGeometry(1, 1, 4).rotateZ(PI)
   const star = new T.SphereGeometry(1, 5, 3), ripple = new T.TorusGeometry(1, .032, 3, 29)
   const cloth = banner(), cloud = new T.SphereGeometry(1, 18, 12)
+  const orbit = new T.TorusGeometry(1, .046, 6, 42)
   const hoop = new T.TorusGeometry(1, .14, 4, 12)
   const slice = new T.LatheGeometry([[.28, -1.26], [.34, -.94], [.79, -.45], [.99, 0], [.98, .41],
   [.84, .714], [.54, .934], [.25, 1.03], [0, 1.06]].map(([x, y]) => new T.Vector2(x, y)), 5, 0, PI / 6)
   const clothSail = new T.ShapeGeometry(new T.Shape([new T.Vector2(), new T.Vector2(.99, .043), new T.Vector2(0, 1)]))
   const biscuit = starShape(), blade = tuft(), plane = new T.PlaneGeometry(2, 2).rotateX(-PI / 2)
   return {
-    cloud: [cloud, cloud, cloud], stripe: [slice, slice, slice], banner: [cloth, cloth, cloth], sail: [clothSail, clothSail, clothSail],
+    orbit: [orbit, orbit, orbit], cloud: [cloud, cloud, cloud], stripe: [slice, slice, slice], banner: [cloth, cloth, cloth], sail: [clothSail, clothSail, clothSail],
     petal: [oval, tiny, tiny], star: [biscuit, biscuit, biscuit], crown: [crown(), sphere, small], ball: [sphere, oval, small], bud: [oval, small, tiny], pip: [small, tiny, tiny],
     box: [soft, rounded, block], board: [rounded, block, block], pole: [pole, stick, twig],
     cone: [cone, farCone, farCone], ring: [ring, hoop, hoop], flag: [pennant, pennant, pennant],
@@ -240,6 +241,9 @@ export class Studio {
     const p = this.pool(shape, this.ghost ? 'ghost' : style)
     const target = this.dynamic ? p.moving : p.fixed
     target.add(mat.premultiply(this.stack[this.level]), color, this.anchor)
+  }
+  frame(world: T.Matrix4) {
+    this.stack[++this.level].copy(world)
   }
   push(x: number, y: number, z: number, ry = 0, s = 1, rz = 0, rx = 0, sy = s, sz = s) {
     rotation.setFromEuler(angles.set(rx, ry, rz, 'YXZ'))

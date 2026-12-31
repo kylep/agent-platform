@@ -25,3 +25,6 @@ export const lacquer = [0xc7483b, 0x278b91, 0x5376b5, 0xe48d28, 0xc54864, 0x5d94
 export const lamps = [0xffce54, 0xff9745, 0xffe992, 0xff7651, 0xffc63a]
 export const timber = [0xa95131, 0xc0753e, 0xe99c45, 0xbe6836, 0x965333]
 export const evening = 0xffbf87, twilight = 0xbeb5ff, blueprint = 0x2471aa
+export const indigo = 0x303865, jade = 0x167b72, ruby = 0xb8374b, brass = 0xd48b22, lagoon = 0x158bbb, violet = 0x855caa
+export const confetti = [scarlet, turquoise, butter, blue, rose, violet]
+export const covers = [ruby, lagoon, honey, pine, scarlet, indigo, rose]
