@@ -258,6 +258,9 @@ def precheck(w, a: dict, step: dict, strict: bool = False):
     if op == "say":
         if not (step.get("say") or t):
             return False, "nothing to say", None, True
+        early = lively.too_soon(w, step.get("say") or t)
+        if early:
+            return False, early, None, False
     return ok
 
 
@@ -430,7 +433,7 @@ def _op_look(w, a, step, act, strict):
 
 def _op_say(w, a, step, act, strict):
     line = step.get("say") or step.get("target") or ""
-    w.emit("say", a["id"], [], line[:LIMITS["say"]], {"line": line})
+    lively.speak(w, a, line)
     return "done"
 
 

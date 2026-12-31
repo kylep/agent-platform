@@ -16,6 +16,7 @@ was dull. This unit gives every session with a length
 is `world.session["show"]`: plain JSON, inside the snapshot, gone when the next
 session opens. Pure code: no clock, no I/O, no model.
 """
+import re
 from collections import Counter
 
 from . import materials as M
@@ -25,6 +26,7 @@ from .mapdata import BRIDGE, LANDMARKS, PATH, cheb, passable, terrain_at
 from .materials import secs
 
 OPENING_MAX_S = 300
+CENTRE_SHARE, CENTRE_MAX = 8, 24  # the centrepiece: pieces a player, and in all (12 went up in 2 minutes)
 HANDS_START_MAX = 7               # builds a session the hands may start unasked, per player
 MAP_FULL = 120                    # objects standing: past this only a planner starts more
 LAST_START = secs(150)            # not this close to the walk to the square
@@ -35,6 +37,8 @@ GIVE_UP_CROP = secs(12)
 CROP_REASONS = ("nothing is ripe yet", "something is already growing")
 WAIT_PATIENCE = secs(45)          # hands stand still for a neighbour this long
 SWAP_WINDOW = secs(300)
+LINE_EVERY = secs(15)             # a line written on a working step is said aloud at most this often
+SPOKEN_OPS = frozenset({"visit", "place", "drop", "plant", "harvest", "use", "carry_to"})
 NUDGE_EVERY = secs(120)
 CHEER_EVERY = secs(10)
 TOOL_MEND_AT = 6                  # of materials.TOOL_BREAK (12)
@@ -115,7 +119,7 @@ def open_session(w) -> None:
     w.session["show"] = {
         "act": "opening", "start": w.tick, "centre": None, "share": 0, "prize": None, "prize_name": None,
         "built": [], "gifts": {}, "tally": {}, "no_build_since": {}, "party": False, "next_cheer": None,
-        "cheers": 0, "started": {}, "rain_at": None, "huddled": True, "swaps": 0, "flags": {}}
+        "cheers": 0, "started": {}, "said": {}, "rain_at": None, "huddled": True, "swaps": 0, "flags": {}}
     _unstack(w)
     s, players = show(w), characters(w)
     if not players:
@@ -126,7 +130,7 @@ def open_session(w) -> None:
     else:
         done = sum(1 for o in w.objects.values() if o.get("centrepiece"))
         obj = w.new_object(None, CENTREPIECES[done % len(CENTREPIECES)], "look", ["wood", "reeds", "stone"],
-                           min(LIMITS["project_size"], 4 * len(players)), *free_spot(w, *LANDMARKS["square"]))
+                           min(CENTRE_MAX, CENTRE_SHARE * len(players)), *free_spot(w, *LANDMARKS["square"]))
         obj["centrepiece"] = True
         w.announce_site(obj, None, f"The village begins {obj['caption'][:1].lower()}{obj['caption'][1:]}")
     s["centre"] = obj["id"]
@@ -280,7 +284,7 @@ def spare_work(w, a: dict) -> tuple[str, list[dict]] | None:
                      if o["function"] in M.INDOOR_FUNCTIONS and w.usable(o))
         if dry and dry[0][0] <= 25:
             o = w.objects[dry[0][1]]
-            return f"running for cover under {o['caption']}", [{"op": "walk", "target": f"tile:{o['x']},{o['y']}"},
+            return f"running for cover under {called(o, w)}", [{"op": "walk", "target": f"tile:{o['x']},{o['y']}"},
                                                               {"op": "rest"}]
     if w.is_raining() and w.covered(a["x"], a["y"]):
         return "sheltering from the rain", [{"op": "rest"}]
@@ -318,6 +322,65 @@ def _start_next(w, a: dict) -> list[dict]:
         return []
     s["started"][a["id"]] = s["started"].get(a["id"], 0) + 1
     return [w.objects[data["object_id"]]]
+
+
+# --- talk ------------------------------------------------------------------------------
+
+_DONE = re.compile(r"\b(?:done|finished|complete|lit)\b|\bup(?:$|[:,])|"
+                   r"(?:\bis|\bare|'s) (?:now )?(?:up|open|ready|turning|warm|planted|standing)\b", re.I)
+_NOT_YET = re.compile(r"\b(?:nearly|almost|soon|when|once|until|till|not|isn't|if|before|first|will|half)\b|'ll\b", re.I)
+
+
+def called(o: dict, w=None) -> str:
+    """An object's caption inside a sentence: "the tiny house", "Olu's flag"."""
+    cap = o["caption"] or o["kind"].replace("_", " ")
+    if cap.startswith("A flag: "):
+        return f"{w.name(o['owner'])}'s flag" if w is not None and o["owner"] else "the flag"
+    return re.sub(r"^(?:An?|The) ", "the ", cap)
+
+
+def _noun(o: dict) -> str:
+    """The word a neighbour would call it by: "A seedling bed by the mill" -> "bed"."""
+    head = re.split(r": | by | for | over | beside | in | near ", o["caption"] or "", maxsplit=1)[0]
+    return head.split()[-1].lower() if head.split() else ""
+
+
+def too_soon(w, line: str) -> str | None:
+    """Why a line can't be said yet: it calls a build finished that is not."""
+    if show(w) is None:
+        return None
+    claims = [p for p in re.split(r"[.!?;]+", line) if _DONE.search(p.strip()) and not _NOT_YET.search(p)]
+    if not claims:
+        return None
+    words = set(re.findall(r"[a-z]+", " ".join(claims).lower()))
+    nouns = {_noun(o) for o in w.objects.values() if o["ready"]}
+    for o in [*open_builds(w), *([centrepiece(w)] if centrepiece(w) else [])]:
+        if _noun(o) in words and _noun(o) not in nouns:
+            return f"{called(o, w)} is not finished yet"
+    return None
+
+
+def speak(w, a: dict, line: str) -> None:
+    """Say a line aloud, once: a list often carries the same one twice."""
+    s, line = show(w), line[:LIMITS["say"]]
+    if s is not None and a["kind"] == "character":
+        said = s.setdefault("said", {}).setdefault(a["id"], {"at": 0, "lines": []})
+        if line.lower() in said["lines"]:
+            return
+        said["at"], said["lines"] = w.tick, [*said["lines"], line.lower()][-30:]
+    w.emit("say", a["id"], [], line, {"line": line})
+
+
+def speak_step(w, a: dict, step: dict) -> None:
+    """A planner's line on a visit or a placed piece is talk too (Olu wrote nearly
+    all of hers there, and nobody heard them)."""
+    s, line = show(w), step.get("say")
+    if s is None or a["kind"] != "character" or not line or step["op"] not in SPOKEN_OPS:
+        return
+    last = (s.get("said") or {}).get(a["id"])
+    if (last and w.tick - last["at"] < LINE_EVERY) or too_soon(w, line):
+        return
+    speak(w, a, line)
 
 
 # --- the to-do list ----------------------------------------------------------------------
@@ -413,11 +476,10 @@ def _react(w, obj: dict) -> None:
     from . import residents
     near = sorted((cheb(r["x"], r["y"], obj["x"], obj["y"]), r["id"]) for r in residents.residents(w)
                   if not r["queue"])
-    what = obj["caption"] or obj["kind"]
     for i, (_, rid) in enumerate(near[:2]):
         op = "use" if i == 0 and obj["function"] in ("sit", "shelter", "look") else "visit"
         residents.offer(w, w.actors[rid], {"op": op, "target": obj["id"],
-                                           "say": f"coming to see {what}"[:LIMITS["step_say"]]})
+                                           "say": f"coming to see {called(obj, w)}"[:LIMITS["step_say"]]})
 
 
 def _huddle(w) -> None:
@@ -428,7 +490,7 @@ def _huddle(w) -> None:
         if len(here) >= 2:
             s["huddled"] = True
             w.emit("visit_started", here[0]["id"], [a["id"] for a in here],
-                   f"{' and '.join(a['name'] for a in here)} wait out the rain under {o['caption'] or 'a roof'}",
+                   f"{' and '.join(a['name'] for a in here)} wait out the rain under {called(o, w)}",
                    {"together": True, "object": o["id"], "x": o["x"], "y": o["y"]})
             return
 
@@ -462,6 +524,20 @@ def _keep_tools(w) -> None:
                                                       "say": f"mending the {name} before it breaks"})
 
 
+CHEERS = ("Three cheers for {it}!", "I love {it}!", "Hooray for {who}!", "{It} is my favourite!",
+          "Look at {it}, all lit up!", "Well done, {who}!", "I want to visit {it} every day!")
+GATHER = ("To the square, everyone!", "I wouldn't miss this!", "Is it starting? Wait for me!",
+          "Look how it glows!", "What a day!", "Save me a good spot!")
+
+
+def _cheer(w, n: int, o: dict) -> str:
+    it = called(o, w)
+    if o["owner"] and it.startswith("the "):
+        it = f"{w.name(o['owner'])}'s {it[4:]}"
+    return CHEERS[n % len(CHEERS)].format(it=it, It=it[:1].upper() + it[1:],
+                                          who=w.name(o["owner"]) if o["owner"] else "all of us")
+
+
 def _party(w) -> None:
     """Everyone is in the square: one celebration, then residents cheer each build."""
     s, end = show(w), w.session["end_tick"]
@@ -470,7 +546,7 @@ def _party(w) -> None:
         if not (all(a["gathered"] for a in characters(w)) or end - w.tick <= secs(40)):
             return
         s["party"], s["next_cheer"] = True, w.tick + CHEER_EVERY
-        names = [o["caption"] or o["kind"] for o in built]
+        names = [called(o, w) for o in built]
         what = (", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")) or "a day together"
         w.emit("celebration", None, [o["id"] for o in built], f"The village celebrates {what}",
                {"objects": [o["id"] for o in built], "object": s["centre"],
@@ -482,7 +558,7 @@ def _party(w) -> None:
         rs = residents.residents(w)
         if rs:
             r, o = rs[s["cheers"] % len(rs)], built[s["cheers"] % len(built)]
-            w.emit("chatter", r["id"], [o["id"]], f"{r['name']}: Three cheers for {o['caption'] or o['kind']}!",
+            w.emit("chatter", r["id"], [o["id"]], f"{r['name']}: {_cheer(w, s['cheers'], o)}",
                    {"object": o["id"], "cheer": True})
             s["cheers"] += 1
         s["next_cheer"] = w.tick + CHEER_EVERY
@@ -494,14 +570,25 @@ def tour(w, a: dict) -> list[dict]:
     last = {w.objects[o]["owner"]: w.objects[o] for o in s["built"] if o in w.objects and w.objects[o]["owner"]}
     sx, sy = LANDMARKS["square"]
     stops = sorted((cheb(sx, sy, o["x"], o["y"]), o["id"]) for o in last.values())
-    out = [{"op": "visit", "target": oid, "say": f"admiring {w.objects[oid]['caption']}"[:LIMITS["step_say"]],
+    out = [{"op": "visit", "target": oid, "say": f"admiring {called(w.objects[oid], w)}"[:LIMITS["step_say"]],
             "id": f"sq{w.tick}t{i}"} for i, (d, oid) in enumerate(stops) if d <= TOUR_RADIUS][:3]
     return out + ([{"op": "walk", "target": "square", "id": f"sq{w.tick}r"}] if out else [])
 
 
 def last_words(w, a: dict) -> str:
-    mine = [w.objects[o]["caption"] for o in show(w)["built"] if o in w.objects and w.objects[o]["owner"] == a["id"]]
-    return f"I finished {mine[-1]} today."[:LIMITS["say"]] if mine else "Everyone gathers in the square."
+    """What someone says on reaching the square."""
+    if a["kind"] != "character":
+        rs = sorted(x["id"] for x in w.actors.values() if x["kind"] != "character")
+        return GATHER[rs.index(a["id"]) % len(GATHER)]
+    mine = [w.objects[o] for o in show(w)["built"] if o in w.objects and w.objects[o]["owner"] == a["id"]]
+    if not mine:
+        return "What a day! Look at this place."
+    it, turn = called(mine[-1], w), [c["id"] for c in characters(w)].index(a["id"]) % 3
+    if it.startswith(a["name"]):
+        it = "my flag"
+    return (f"{len(mine)} builds today, and {it} is my favourite!" if len(mine) > 1 else f"I finished {it} today!",
+            f"Did you see {it}? I'm so proud of it!",
+            f"Come and see {it} before you go home!")[turn][:LIMITS["say"]]
 
 
 def system(w) -> None:

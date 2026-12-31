@@ -75,8 +75,10 @@ export function watchScenery(root: Object3D): Watcher {
       const lens = Math.hypot(from.x - b.cx, from.y - b.cy, from.z - b.cz);
       if (lens < b.reach + LENS && hits(b, from.x - LENS, from.y, from.z, from.x + LENS, from.y, from.z)) return 0;
       if (lens < b.reach + LENS && hits(b, from.x, from.y - LENS * .6, from.z - LENS, from.x, from.y + LENS * .6, from.z + LENS)) return 0;
-      // Stop short of the subject: the bench they sit on is not in the way.
-      const ex = from.x + dx * .9, ey = from.y + dy * .9, ez = from.z + dz * .9;
+      // Stop short of the subject: the bench they sit on is not in the way. A trunk
+      // or a wall that rises above their head is, right up to them.
+      const upTo = b.cy + b.reach * .7 > to.y + .9 ? 1 - Math.min(.1, .4 / len) : .9;
+      const ex = from.x + dx * upTo, ey = from.y + dy * upTo, ez = from.z + dz * upTo;
       if (mid && hits(b, from.x, from.y, from.z, ex, ey, ez)) mid = false;
       if (left && hits(b, from.x + wx * 1.6, from.y, from.z + wz * 1.6, ex + wx, ey, ez + wz)) left = false;
       if (right && hits(b, from.x - wx * 1.6, from.y, from.z - wz * 1.6, ex - wx, ey, ez - wz)) right = false;

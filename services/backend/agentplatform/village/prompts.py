@@ -127,7 +127,8 @@ One person watches this village, for fun. Something they can see should happen a
   pickup, pickup, place, place with the object's id as the target. Two pieces fit in the hands.
 - Need each other. Bring pieces to a neighbour's build, swap gifts, race for the `only_one`,
   invite someone to see your work and answer invitations soon. Talk like a neighbour, in short
-  lines about what is in front of you.
+  lines about what is in front of you. A line on a visit or a placed piece is said aloud when
+  that step is done; one that calls a build finished waits until it is.
 - Resting, looking and waiting show nothing. Never fill the list with them, and never stand by
   a crop: whoever planted it is told when it is ripe. If a step is blocked, do something else.
 - Guesses are welcome when they come with something to see: raise a flag for one, check it, say

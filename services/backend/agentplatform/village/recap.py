@@ -395,7 +395,8 @@ async def load_story(s, session_id: str) -> list[VillageEvent]:
         func.row_number().over(partition_by=VillageEvent.kind, order_by=VillageEvent.seq).label("rn"),
         func.count().over(partition_by=VillageEvent.kind).label("n"),
     ).where(*_events_where(session_id), VillageEvent.kind.in_(THIN_KINDS)).subquery()
-    every = (ranked.c.n + (THIN_MAX - 1)) / THIN_MAX           # integer ceil(n / THIN_MAX)
+    # `//`: `/` is true division, and Postgres' `% 1.16` keeps 3 rows of 65.
+    every = (ranked.c.n + (THIN_MAX - 1)) // THIN_MAX          # ceil(n / THIN_MAX)
     picked = select(ranked.c.seq).where((ranked.c.rn - 1) % every == 0)
     rows += list((await s.execute(select(VillageEvent).where(VillageEvent.seq.in_(picked))
                                   .order_by(VillageEvent.seq))).scalars())

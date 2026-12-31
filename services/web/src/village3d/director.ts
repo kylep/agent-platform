@@ -52,11 +52,17 @@ const LIVELY: Partial<Record<ActorView["motion"], number>> = {
 export type Sight = (camera: { x: number; y: number; z: number }, subject: { x: number; y: number; z: number }) => number;
 
 const TURNS = 16;
+const LIFTS = [0, .22, .42];  // when every low angle is blocked, look over what is in the way
+const CLEAR = .85;
 
 export interface Director {
   update(dt: number, model: SceneModel): Framing;
   follow(id: string | null): void;
   readonly following: string | null;
+  /** Who the current shot is about. */
+  readonly subjects: string[];
+  /** How open the view was at the last update, 0 to 1. */
+  readonly open: number;
 }
 
 export function createDirector(sight: Sight = () => 1, home = { x: 0, z: 2 }): Director {
@@ -64,7 +70,7 @@ export function createDirector(sight: Sight = () => 1, home = { x: 0, z: 2 }): D
   let followed: string | null = null;
   let count = 0;
   let lastSeen = new Map<string, number>();
-  let blockedFor = 0;
+  let blockedFor = 0, openNow = 1;
   const now: Framing = { x: home.x, y: .8, z: home.z, distance: 24, yaw: 0, pitch: .5, fov: 30, kind: "wide", cut: true };
 
   const find = (m: SceneModel, id: string | null | undefined) => m.actors.find((a) => a.id === id);
@@ -84,15 +90,33 @@ export function createDirector(sight: Sight = () => 1, home = { x: 0, z: 2 }): D
 
   /** Walks around the subject and takes the best view: nothing in the way, faces towards us. */
   function angle(m: SceneModel, s: Shot, wanted: number): number {
+    const low = s.pitch;
+    let best = { yaw: wanted, total: -Infinity, open: 0 }, pitch = low;
+    for (const lift of LIFTS) {
+      s.pitch = Math.min(1.02, low + lift);
+      const found = around(m, s, wanted);
+      if (found.total - lift * 1.5 > best.total) { best = found; best.total -= lift * 1.5; pitch = s.pitch; }
+      if (best.open >= CLEAR) break;
+    }
+    s.pitch = pitch;
+    let yaw = best.yaw;
+    // Take the short way round from where the camera is.
+    while (yaw - now.yaw > Math.PI) yaw -= Math.PI * 2;
+    while (yaw - now.yaw < -Math.PI) yaw += Math.PI * 2;
+    return yaw;
+  }
+
+  function around(m: SceneModel, s: Shot, wanted: number) {
     const seen = s.actors.map((id) => find(m, id)).filter((a): a is ActorView => !!a);
     const flat = Math.cos(s.pitch) * s.distance, up = Math.sin(s.pitch) * s.distance;
-    let best = wanted, score = -Infinity;
+    let best = wanted, score = -Infinity, open = 0;
     for (let i = 0; i < TURNS; i++) {
       const yaw = wanted + (i / TURNS) * Math.PI * 2;
       const cam = { x: s.x + Math.sin(yaw) * flat, y: up + .8, z: s.z + Math.cos(yaw) * flat };
       const targets = seen.length ? seen : [{ x: s.x, z: s.z }];
       let v = 0;
       for (const a of targets) v += sight(cam, { x: a.x, y: 1, z: a.z }) / targets.length;
+      const view = v;
       for (const o of m.actors) {
         if (seen.includes(o)) continue;
         const k = ((o.x - cam.x) * (s.x - cam.x) + (o.z - cam.z) * (s.z - cam.z)) / (flat * flat || 1);
@@ -102,12 +126,9 @@ export function createDirector(sight: Sight = () => 1, home = { x: 0, z: 2 }): D
       for (const a of seen) faces += Math.cos(yaw - a.heading) / seen.length;
       // Three-quarter views flatter a face more than looking it straight in the eye.
       const total = v * 5 + Math.min(faces, .8) * 1.5 + Math.cos(yaw) * .45 - Math.abs(Math.sin(yaw - now.yaw)) * .2;
-      if (total > score) { score = total; best = yaw; }
+      if (total > score) { score = total; best = yaw; open = view; }
     }
-    // Take the short way round from where the camera is.
-    while (best - now.yaw > Math.PI) best -= Math.PI * 2;
-    while (best - now.yaw < -Math.PI) best += Math.PI * 2;
-    return best;
+    return { yaw: best, total: score, open };
   }
 
   /** Too many people for a portrait: step back and look down a little. */
@@ -195,14 +216,15 @@ export function createDirector(sight: Sight = () => 1, home = { x: 0, z: 2 }): D
     }
     // Something came between us: find a new angle, as a cut, once it is clearly not passing by.
     const flat = Math.cos(now.pitch) * now.distance;
-    const open = sight({ x: now.x + Math.sin(now.yaw) * flat, y: now.y + Math.sin(now.pitch) * now.distance, z: now.z + Math.cos(now.yaw) * flat }, now);
-    blockedFor = open < .3 ? blockedFor + dt : 0;
-    if (blockedFor > .35 && t > .8) {
-      blockedFor = -1.5;
+    const lens = { x: now.x + Math.sin(now.yaw) * flat, y: now.y + Math.sin(now.pitch) * now.distance, z: now.z + Math.cos(now.yaw) * flat };
+    const open = openNow = seen.length ? Math.min(...seen.map((a) => sight(lens, { x: a.x, y: 1, z: a.z }))) : sight(lens, now);
+    blockedFor = open < .5 ? blockedFor + dt : 0;
+    if (blockedFor > .25 && t > .5) {
+      blockedFor = -1;
       s.x = tx; s.z = tz;
       const next = angle(m, s, s.yaw + .7);
       s.yaw = next - s.drift * t;
-      now.yaw = next; now.x = tx; now.z = tz; now.cut = true;
+      now.yaw = next; now.pitch = s.pitch; now.x = tx; now.z = tz; now.cut = true;
     }
     now.fov = s.kind === "close" ? 27 : s.kind === "wide" ? 32 : 30;
     now.kind = s.kind;
@@ -213,5 +235,7 @@ export function createDirector(sight: Sight = () => 1, home = { x: 0, z: 2 }): D
     update,
     follow(id) { followed = id; shot = null; },
     get following() { return followed; },
+    get subjects() { return shot?.actors ?? []; },
+    get open() { return openNow; },
   };
 }

@@ -827,7 +827,10 @@ class World:
             ok, why, data = self.add_consent(a, args["to"], args["scope"])
             return CommandResult("applied" if ok else "refused", why, data)
         if act == "say":
-            self.emit("say", a["id"], [], args["line"][:LIMITS["say"]], {"line": args["line"]})
+            early = lively.too_soon(self, args["line"])
+            if early:
+                return CommandResult("refused", f"{early}: say it when it is")
+            lively.speak(self, a, args["line"])
             return CommandResult("applied")
         if act == "keepsake":
             obj = self.object_for(args["object_id"])
@@ -916,7 +919,7 @@ class World:
             tasks.prepend(self, a, [{"op": "walk", "target": "square", "id": f"sq{self.tick}"},
                                     *(lively.tour(self, a) if star else []),
                                     {"op": "say", "id": f"sq{self.tick}b",
-                                     "say": lively.last_words(self, a) if star
+                                     "say": lively.last_words(self, a) if shown
                                      else "Everyone gathers in the square."}])
         self.emit("walk_to_square", None, [], "everyone is heading to the square")
 

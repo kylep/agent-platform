@@ -289,3 +289,59 @@ def test_a_helper_who_fits_the_last_piece_does_not_take_the_credit():
     ready = next(e for e in run(w, 5) if e.kind == "object_first_ready")
     assert ready.public_text == "A tiny well is ready: Kai built it with Pai" and ready.data["owner"] == "kai"
     assert w.session["show"]["tally"]["kai"]["built"] == 1 and "built" not in w.session["show"]["tally"]["pai"]
+
+
+# --- after the first real session (2026-12-31) ------------------------------------------
+
+def said(events, who=None):
+    return [e.public_text for e in events if e.kind == "say" and (who is None or e.actor == who)]
+
+
+def build(w, persona, caption, n=2):
+    ok, why, data = w.start_project(w.actors[persona], {"caption": caption, "function": "look", "materials": ["wood"],
+                                                        "size": n, "place": "tile:41,25"})
+    assert ok, why
+    return w.objects[data["object_id"]]
+
+
+def test_the_centrepiece_takes_the_village_a_while():
+    w = village()
+    centre = w.objects[w.session["show"]["centre"]]
+    assert len(centre["slots"]) == lively.CENTRE_MAX and w.session["show"]["share"] == lively.CENTRE_SHARE
+    run(w, 150)
+    assert not centre["ready"]
+
+
+def test_a_line_that_calls_a_build_finished_waits_until_it_is():
+    w = village()
+    bench = build(w, "pai", "A workbench")
+    assert "workbench is not finished" in lively.too_soon(w, "Workbench done! Beat you, Kai.")
+    for fine in ("Workbench nearly done!", "Wood for the workbench, Kai! Lunch is ready.", "Pick up wood for my workbench"):
+        assert lively.too_soon(w, fine) is None, fine
+    assert edit(w, "pai", {"op": "say", "line": "The workbench is up!"}).state == "refused"
+    bench["ready"] = True
+    assert lively.too_soon(w, "Workbench done! Beat you, Kai.") is None
+
+
+def test_the_same_line_is_said_once():
+    w = village()
+    edit(w, "kai", steps({"op": "say", "say": "Come and see!"}, {"op": "say", "say": "Come and see!"}))
+    assert said(run(w, 10), "kai") == ["Come and see!"]
+
+
+def test_a_line_on_a_visit_is_heard_but_the_engines_own_labels_are_not():
+    w = village()
+    edit(w, "olu", steps({"op": "visit", "target": "square", "say": "The tower is taller than me, Kai."}))
+    assert "The tower is taller than me, Kai." in said(run(w, 60), "olu")
+    w = village()
+    edit(w, "kai", {"op": "invite", "to": "pai", "place": "square", "line": "Come and see!"})
+    assert not [t for t in said(run(w, 60)) if t.startswith(("asking", "meeting"))]
+
+
+def test_party_lines_read_like_speech():
+    ev = session(village())
+    lines = [e.public_text for e in ev if e.kind in ("say", "chatter") or e.kind == "celebration"]
+    assert not [t for t in lines if " A " in t or "flag:" in t]
+    cheers = [e.public_text.split(": ", 1)[1] for e in ev if e.kind == "chatter" and e.data.get("cheer")]
+    assert len(set(cheers)) == len(cheers) >= 3
+    assert len(set(said(ev, "ben") + said(ev, "ivo") + said(ev, "mara"))) == 3

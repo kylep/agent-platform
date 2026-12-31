@@ -1,6 +1,6 @@
 // Joins the pieces: the simulation says what is happening, the director says
 // where to look, and the world, the cast and the effects show it.
-import { Scene, Vector3 } from "three";
+import { Raycaster, Scene, Vector3 } from "three";
 import { CAST, type CastId, type Character, createCharacter, loadCharacters } from "./characters";
 import { createDirector } from "./director";
 import { createFx } from "./fx";
@@ -174,6 +174,28 @@ export async function createVillageScene(canvas: HTMLCanvasElement, terrain: str
     get model() { return model; },
     get info() { const i = stage.renderer.info.render; return { calls: i.calls, triangles: i.triangles }; },
     get camera() { return director.following; },
+    /** Share of the shot's people the lens can really see, by rays at their bodies: `hard` counts what melts too. */
+    seen() {
+      const eye = stage.camera.position, ray = new Raycaster(), to = new Vector3();
+      world.root.updateMatrixWorld();
+      let all = 0, clear = 0, hard = 0;
+      for (const id of director.subjects) {
+        const h = heads.get(id);
+        if (!h) continue;
+        for (const [across, down] of [[0, .3], [0, .8], [.3, .55], [-.3, .55]]) {
+          to.set(h.x, h.y - down, h.z).sub(eye);
+          const flat = Math.hypot(to.x, to.z) || 1;
+          to.x += (-to.z / flat) * across; to.z += (to.x / flat) * across;
+          const far = to.length();
+          ray.set(eye, to.normalize()); ray.far = far - .35;
+          const hits = ray.intersectObject(world.root, true).map((x) => x.distance / far);
+          all++;
+          if (!hits.length) hard++;
+          if (!hits.some((d) => d > .8)) clear++;
+        }
+      }
+      return all ? { clear: clear / all, hard: hard / all, open: director.open, time: model?.time ?? 0 } : null;
+    },
     pause() { cancelAnimationFrame(frame); },
     step,
   };

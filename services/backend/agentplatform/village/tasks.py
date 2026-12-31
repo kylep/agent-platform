@@ -279,7 +279,10 @@ def _edit_op(w, a: dict, op: dict):
             _finish(w, a, s, "skipped")
         return True, None, {"_queue": True, "removed": [s["id"] for s in gone]}
     if name == "say":
-        w.emit("say", a["id"], [], op["line"][:LIMITS["say"]], {"line": op["line"]})
+        early = lively.too_soon(w, op["line"])
+        if early:
+            return False, f"{early}: say it when it is", {}
+        lively.speak(w, a, op["line"])
         return True, None, {}
     if name == "tell":
         w.emit("tell", a["id"], [], op["line"][:LIMITS["say"]],
@@ -490,6 +493,8 @@ def _handle(w, a: dict, s: dict, res, habit: bool) -> None:
                        {"step": s["id"], "habit": True, "op": s["op"], "target": w.step_target(s)})
         else:
             _finish(w, a, s, "done")
+            if not _ENGINE_ID.match(s["id"]):
+                lively.speak_step(w, a, s)
         return
     if res[0] == "blocked":
         if habit:

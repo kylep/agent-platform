@@ -142,6 +142,43 @@ async def test_before_noon_nothing_starts(sf):
     assert await sessions(sf) == []
 
 
+async def test_an_old_quota_reading_is_refreshed_before_noon_so_the_day_runs_full_length(sf):
+    await set_rules(sf, auto_schedule=True)
+    now, reader, asked = Now(T0 - timedelta(minutes=9)), quota_reader(age_min=120), []
+    eng = await clock_engine(sf, now, quota=reader)
+
+    async def ask():
+        asked.append(now.t)
+    eng.clock.ask_quota = ask
+    await eng.clock.poll()
+    assert asked == []                                          # too early
+    now.t = T0 - timedelta(minutes=8)
+    await eng.clock.poll()
+    await eng.clock.poll()
+    assert len(asked) == 1 and await sessions(sf) == []         # asked once, nothing starts early
+    reader.views["claude"] = q(now=now.t, age_min=0)
+    now.t = T0
+    await eng.clock.poll()
+    (row,) = await sessions(sf)
+    assert row.length_min == 60 and len(asked) == 1
+
+
+async def test_the_start_waits_two_minutes_at_most_for_a_reading(sf):
+    await set_rules(sf, auto_schedule=True)
+    now = Now(T0)
+    eng = await clock_engine(sf, now, quota=quota_reader(age_min=120))
+
+    async def ask():
+        raise RuntimeError("no probe today")
+    eng.clock.ask_quota = ask
+    await eng.clock.poll()
+    assert await sessions(sf) == []
+    now.t = T0 + timedelta(minutes=2)
+    await eng.clock.poll()
+    (row,) = await sessions(sf)
+    assert (row.state, row.length_min) == ("live", 30)
+
+
 async def test_rest_and_skipped_days_have_a_row_with_the_reason(sf):
     await set_rules(sf, auto_schedule=True)
     eng = await clock_engine(sf, Now(T0), quota=quota_reader(seven=90))

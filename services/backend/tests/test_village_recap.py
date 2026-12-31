@@ -477,6 +477,28 @@ async def test_thinning_is_per_kind_so_interleaved_kinds_both_survive(sf):
     assert rows[0].tick == 0                       # the start is kept
 
 
+async def test_a_quiet_kind_is_kept_whole_and_the_step_is_an_integer_on_postgres(sf):
+    """`/` is true division: Postgres kept 3 of 65 lines on 2026-12-31. SQLite's `%`
+    casts to int and hid it, so the Postgres SQL is checked too."""
+    from sqlalchemy.dialects import postgresql
+    seen = []
+    async with sf() as s:
+        s.add(VillageSession(id="q", day="2026-12-31", kind="daily", state="closed"))
+        for i in range(65):
+            s.add(VillageEvent(session_id="q", epoch="e", tick=i, kind="say", actor="pai", public_text=f"line {i}"))
+        await s.commit()
+        real = s.execute
+
+        async def execute(stmt, *a, **kw):
+            seen.append(str(stmt.compile(dialect=postgresql.dialect())))
+            return await real(stmt, *a, **kw)
+        s.execute = execute
+        rows = await R.load_story(s, "q")
+    assert len(rows) == 65
+    (sql,) = [x for x in seen if "row_number" in x]
+    assert "NUMERIC" not in sql.upper()
+
+
 async def test_the_replay_counts_come_from_the_saved_recap(admin_client, sf):
     await _seed(sf)
     async with sf() as s:

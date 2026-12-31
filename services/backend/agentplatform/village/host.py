@@ -220,7 +220,7 @@ class EngineHandler:
             # so a restart can't fire the same reminder twice in a session.
             await self.v.desk.flush(self.v.sf)
             row = hub.take_wait_cycle(caller.persona)
-            if row is not None:
+            if row is not None and row.get("run_id"):       # none left once its run was closed
                 try:                       # durable "last wait"; never costs the planner its reply
                     await write_cycle(self.v.sf, row)
                 except Exception:
