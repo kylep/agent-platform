@@ -197,17 +197,23 @@ async def _activity(s, agent: str, since: datetime, until: datetime,
         Memory.agent == agent, Memory.updated_at >= (memory_since or since)).limit(1))).first() is not None
 
 
+# Reading every memory takes longer than most agents' own limit: Pai's 180 s
+# left its dreams incomplete for weeks.
+DREAM_TIMEOUT_SECONDS = 1800
+
+
 async def start(session_factory, producer, agent: str, *, requested_by: str,
                 guidance: str = "", force: bool = False) -> Dream | None:
     """Open a dream for `agent` and request its run. Returns None when the
     agent is not eligible or already dreaming. `force` (admin dream-now)
     dreams even when nothing happened since the last one."""
-    from agentplatform.events import TOPIC_RUN_INBOUND
+    from agentplatform.materialize import materialize_run
     now = utcnow()
     async with session_factory() as s:
         row = await s.get(AgentDef, agent, with_for_update=True)
         if not eligible(row):
             return None
+        deadline = max(row.timeout_seconds or 0, DREAM_TIMEOUT_SECONDS)
         if (await s.execute(select(Dream.id).where(Dream.agent == agent,
                                                    Dream.state.in_(ACTIVE)))).first():
             return None
@@ -244,12 +250,13 @@ async def start(session_factory, producer, agent: str, *, requested_by: str,
         await s.commit()
     prompt = DREAM_PROMPT + (f"\n\nAdditional guidance from Kyle:\n{guidance}" if guidance else "")
     try:
-        await producer.publish(TOPIC_RUN_INBOUND, dream.run_id, {
+        # Not through run.inbound: only a direct call can set a deadline.
+        await materialize_run(session_factory, producer, {
             "run_id": dream.run_id, "agent": agent, "prompt": prompt,
             "trigger": "schedule", "requested_by": f"dreamer ({requested_by})",
-        }, type="run.requested")
+        }, timeout_seconds=deadline)
     except Exception as exc:
-        log.warning("dream run publish failed for %s", agent)
+        log.warning("dream run could not be created for %s", agent)
         async with session_factory() as s:
             row = await s.get(Dream, dream.id)
             row.state, row.error, row.finished_at = "failed", f"run request failed: {exc}", utcnow()

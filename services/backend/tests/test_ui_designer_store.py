@@ -552,3 +552,23 @@ async def test_receipt_warnings_are_capped_so_a_valid_edit_never_fails(sf, monke
         got = await store.get_receipt(s, "run1", "r1")
     stored = got["response"]["warnings"]
     assert len(stored) == store.MAX_RECEIPT_WARNINGS + 1 and "480 more" in stored[-1]["message"]
+
+
+@pytest.mark.parametrize("sweep", [UiDesignerPruner, UiDesignerAssetSweeper])
+async def test_sweeps_do_not_run_at_startup(sf, monkeypatch, sweep):
+    # They share a process with the scheduler (OPS-77).
+    import asyncio
+    from agentplatform import pruning
+    ran, slept = [], []
+
+    async def prune_once(self, now=None):
+        ran.append(1)
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        raise asyncio.CancelledError
+    monkeypatch.setattr(sweep, "prune_once", prune_once)
+    monkeypatch.setattr(pruning.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await sweep(sf).run_forever()
+    assert slept and not ran

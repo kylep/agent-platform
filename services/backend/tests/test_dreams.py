@@ -28,10 +28,10 @@ async def _start(sf, producer, agent="pai", **kw):
 
 async def _materialize(sf, dream, state=RunState.RUNNING):
     async with sf() as s:
-        s.add(Run(id=dream.run_id, agent=dream.agent, trigger="schedule", requested_by="dreamer",
-                  prompt=D.DREAM_PROMPT, state=state,
-                  definition_snapshot={"name": dream.agent, "prompt": "p",
-                                       "platform_tools": [*MEM, "mcp__platform__relay"]}))
+        run = await s.get(Run, dream.run_id)
+        run.state = state
+        run.definition_snapshot = {"name": dream.agent, "prompt": "p",
+                                   "platform_tools": [*MEM, "mcp__platform__relay"]}
         await s.commit()
 
 
@@ -48,9 +48,11 @@ async def test_start_requests_the_agents_own_run_with_a_budget(sf, producer, see
     d = await _start(sf, producer)
     assert d.state == "scheduled" and d.memory_count == 9 and d.loss_budget == 2
     assert d.window_end - d.window_start == timedelta(hours=24)
-    topic, key, data = producer.published[-1]
-    assert key == d.run_id and data["agent"] == "pai" and data["trigger"] == "schedule"
-    assert "model" not in data and data["prompt"].startswith("You are dreaming.")
+    async with sf() as s:
+        run = await s.get(Run, d.run_id)
+    assert run.agent == "pai" and run.trigger == "schedule" and not run.requested_model
+    assert run.prompt.startswith("You are dreaming.")
+    assert run.timeout_seconds == D.DREAM_TIMEOUT_SECONDS  # not the agent's own, shorter limit
     # One dream at a time.
     assert await _start(sf, producer) is None
 
@@ -210,6 +212,7 @@ async def test_finalize_fails_dreams_whose_run_never_appeared(sf, producer, seed
     await _agent(seed_agent)
     d = await _start(sf, producer)
     async with sf() as s:
+        await s.delete(await s.get(Run, d.run_id))
         row = await s.get(D.Dream, d.id)
         row.created_at = utcnow() - timedelta(hours=1)
         await s.commit()

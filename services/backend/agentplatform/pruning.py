@@ -172,6 +172,11 @@ class ArtifactPruner:
             await asyncio.sleep(interval_seconds)
 
 
+# These sweeps share a process with the scheduler. One that ran out of memory at
+# every start kept cron down for 12 days (OPS-77), so they let the rest run first.
+SWEEP_START_DELAY = 600
+
+
 class UiDesignerPruner:
     """UI Designer retention (docs/design/46 §10): hard-delete documents that
     have been soft-deleted `prune_days`, drop receipts older than 7 days, and
@@ -198,7 +203,7 @@ class UiDesignerPruner:
     async def run_forever(self, interval_seconds: int = 86400) -> None:
         import time
         from agentplatform.ui_designer.presence import purge_expired
-        next_retention=0
+        next_retention = time.monotonic() + SWEEP_START_DELAY
         while True:
             try:
                 if time.monotonic()>=next_retention:
@@ -230,6 +235,7 @@ class UiDesignerAssetSweeper:
         return res["assets_removed"]
 
     async def run_forever(self, interval_seconds: int = 7 * 86400) -> None:
+        await asyncio.sleep(SWEEP_START_DELAY)
         while True:
             try:
                 await self.prune_once()
