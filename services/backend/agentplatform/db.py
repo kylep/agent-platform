@@ -2515,7 +2515,9 @@ already covers the same failing test, file or finding.
 ## The nightly
 
 1. `tcms(action="sync_cases")` — the DB's cases become what `main` says.
-2. Run `bin/ap-verify --all --out /workspace/verify`.
+2. Run `bin/ap-verify --all --out /workspace/verify`. While it runs, wait
+   about four and a half minutes per check: every check re-reads your whole
+   context, and a longer wait lets the prompt cache expire.
 3. `bin/ap-upload` the JUnit, Playwright JSON and coverage files it wrote,
    then `tcms(action="record_results", files=[<the artifact ids>])`. The
    tool parses the files; you never assert a result.

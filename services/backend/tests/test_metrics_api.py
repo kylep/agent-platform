@@ -172,3 +172,27 @@ async def test_definition_and_grant_tools_list_their_calls_with_caller_and_actio
     assert rows["agent_self"]["recent_calls"][0]["action"] == "schedule"
     assert rows["memory"]["recent_calls"] == []
     assert "secret-digest" not in response.text
+
+
+async def test_runs_stopped_on_purpose_are_not_failures(admin_client, sf):
+    # The village stops its planners at the end of a session (OPS-68).
+    base = utcnow() - timedelta(hours=1)
+    async with sf() as s:
+        for i in range(3):
+            s.add(Run(agent="echo", trigger="manual", requested_by="t", prompt="x",
+                      state=RunState.KILLED, created_at=base + timedelta(minutes=i)))
+        await s.commit()
+    row = next(r for r in (await admin_client.get("/api/metrics/agents")).json() if r["agent"] == "echo")
+    assert row["failure_streak"] == 0 and row["last_failed_at"] is None
+
+
+async def test_metrics_leave_the_big_run_columns_unloaded(sf):
+    # Loading them for 5000 runs once filled the API's memory (ENG-15).
+    from sqlalchemy import inspect
+    from agentplatform.api.metrics import _HEAVY_RUN_COLUMNS, recent_runs
+    async with sf() as s:
+        s.add(Run(agent="echo", trigger="manual", requested_by="t", prompt="x"))
+        await s.commit()
+    [run] = await recent_runs(sf)
+    assert {c.key for c in _HEAVY_RUN_COLUMNS} <= inspect(run).unloaded
+    assert "definition_snapshot" in inspect(run).unloaded

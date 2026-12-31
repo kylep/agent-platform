@@ -158,9 +158,9 @@ resources:
       memory: 256Mi
       cpu: 100m
     limits:
-      # The API settles near 565Mi after its feed consumers start; 512Mi
-      # OOM-looped it within a minute of boot (2026-11-07).
-      memory: 1Gi
+      # Peaks near 220Mi (measured 2026-12-30). It once sat at 565Mi, because
+      # metrics loaded 5000 whole runs; that query now defers the big columns.
+      memory: 512Mi
   dispatcher:
     requests:
       memory: 256Mi

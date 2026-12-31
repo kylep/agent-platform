@@ -84,8 +84,8 @@ def _failure_streak(runs: list[Run]) -> int:
     alerting hook (a run of failures on one agent)."""
     streak = 0
     for r in sorted(runs, key=lambda r: as_utc(r.created_at) or utcnow(), reverse=True):
-        if r.state in ACTIVE_STATES:
-            continue
+        if r.state in ACTIVE_STATES or r.state == RunState.KILLED:
+            continue  # stopped on purpose, as the village does to its planners
         if r.state == _SUCCESS:
             break
         streak += 1
@@ -97,7 +97,7 @@ def _last_failure(runs: list[Run]):
     dashboard say how stale a failure streak is: a streak whose last failure
     predates the fix is history, not a live problem."""
     failed = [as_utc(r.created_at) for r in runs
-              if r.state not in ACTIVE_STATES and r.state != _SUCCESS and r.created_at]
+              if r.state not in ACTIVE_STATES and r.state not in (_SUCCESS, RunState.KILLED) and r.created_at]
     return max(failed).isoformat() if failed else None
 
 
