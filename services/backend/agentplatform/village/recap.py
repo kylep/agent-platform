@@ -75,6 +75,7 @@ DATA_KEYS = ("object", "kind", "x", "y", "together", "reply", "material", "level
 # More keys, only for the kinds whose emitter is known to put plain ids there.
 KIND_DATA_KEYS = {"pickup": ("from", "piece"), "drop": ("pieces", "materials"),
                   "project_started": ("project", "size", "slots"), "guess_resolved": ("ok",),
+                  "object_first_ready": ("owner",),
                   "step_started": ("op", "target"), "step_done": ("op", "target"),
                   "piece_placed": ("slot", "helper"), "act_started": ("act",),
                   "gift_given": ("to", "materials", "pieces", "swap"), "prize_found": ("piece",),
@@ -227,10 +228,12 @@ def highlights(events: Iterable[Any], marks: Iterable[Any], *views: dict | None)
     for e in evs:
         k, oid = e["kind"], e["data"].get("object")
         if k == "object_first_ready":
-            built.append({"actor": e["actor"], "object": oid,
+            # Its owner built it, whoever fitted the last piece; None is everyone's.
+            maker = e["data"]["owner"] if "owner" in e["data"] else e["actor"]
+            built.append({"actor": maker, "object": oid,
                           "what": _what(oid, *views) or e["public_text"] or "something",
                           "tick": e["tick"]})
-            bump(e["actor"], "built")
+            bump(maker, "built")
         elif k == "piece_placed":
             bump(e["actor"], "placed")
         elif k in ("say", "tell"):
@@ -254,7 +257,7 @@ def highlights(events: Iterable[Any], marks: Iterable[Any], *views: dict | None)
 
 def headline(h: dict[str, Any], names: dict[str, str]) -> str:
     n = h["counts"]
-    parts = [f"{_name(names, b['actor'])} built {b['what']}" for b in h["built"][:2]]
+    parts = [f"{_name(names, b['actor']) if b['actor'] else 'Everyone'} built {b['what']}" for b in h["built"][:2]]
     if n["built"] > 2:
         parts.append(f"{n['built'] - 2} more things went up")
     if n["wishes"]:
