@@ -2,6 +2,8 @@ import { Vector3 } from 'three'
 import type { Material, ObjectView, SceneModel } from '../types'
 import * as c from './palette'
 import { air } from './paint'
+import { decorate, flag, miniature, site, tower } from './builds'
+import { halo } from './festival'
 import { bluebird } from './life'
 import { orchard, cattails } from './grove'
 import { type Land, pave } from './land'
@@ -9,23 +11,23 @@ import { cos, ease, min, pick, PI, rand, reset, sin, Studio, tau } from './studi
 
 const tint: Record<Material, number> = { wood: c.oak, reeds: c.straw, rope: c.linen, clay: c.clay, stone: c.stones[1], seeds: c.honey }
 const heights: Record<string, number> = { bench: 1, shelter: 2.42, garden_bed: .91, gate: 2.01, handcart: 1.05, chest: .84, footbridge: .94, ornament: 1.39, drying_rack: 1.59 }
-const crossing: ObjectView = { id: 'bridge', kind: 'footbridge', x: -1.5, z: -13.5, rotation: 0, ready: true, slots: [], colour: null, cracked: false, broken: false, growth: null, rackLoad: 0 }
+const crossing: ObjectView = { id: 'bridge', theme: null, centrepiece: false, special: false, lit: false, design: null, words: [], kind: 'footbridge', x: -1.5, z: -13.5, rotation: 0, ready: true, slots: [], colour: null, cracked: false, broken: false, growth: null, rackLoad: 0 }
 
-function carrot(b: Studio, x: number, z: number, g: number) {
+function carrot(b: Studio, x: number, z: number, g: number, detailed: boolean) {
   const size = .47 + g * .53, h = .312 + ease(.31, 1, g) * .249
   b.push(x, h, z, rand(-.32, .32), size, rand(-.164, .164))
   if (g > .28) {
     const r = .034 + .154 * ease(.28, .98, g)
     b.piece('ball', c.peach, 0, -.12, 0, r, .18, r)
     b.piece('cone', c.peach, 0, -.299, 0, r * .927, .362, r * .927, 'clay', PI)
-    for (let i = 0; i < 3; i++) b.piece('pip', c.clay, (i % 2 ? 1 : -1) * r * .4, -.073 - i * .058, r * .872, r * .37, .011, .009)
+    if (detailed) for (let i = 0; i < 3; i++) b.piece('pip', c.clay, (i % 2 ? 1 : -1) * r * .4, -.073 - i * .058, r * .872, r * .37, .011, .009)
   }
-  const count = g < .21 ? 2 : g < .59 ? 4 : 7
+  const count = !detailed || g < .21 ? 2 : g < .59 ? 4 : 7
   for (let j = 0; j < count; j++) {
     const a = j * tau / count
     b.push(0, .021, 0, a, 1, 0, .66 + .37 * sin(2.4 * j))
     b.piece('bud', c.leaves[j % c.leaves.length], 0, .17, 0, .098, .215, .061, 'leaf')
-    b.piece('pip', c.lime, 0, .108, .045, .014, .145, .013, 'leaf')
+    if (detailed) b.piece('pip', c.lime, 0, .108, .045, .014, .145, .013, 'leaf')
     b.pop()
   }
   b.pop()
@@ -58,7 +60,7 @@ function bundle(b: Studio, m: Material) {
 }
 
 function track() {
-  return { id: '', pos: new Vector3(), filled: 0, times: new Float32Array(32) }
+  return { id: '', seed: 0, pos: new Vector3(), filled: 0, times: new Float32Array(32) }
 }
 type Track = ReturnType<typeof track>
 export function buildings(b: Studio, g: Land) {
@@ -76,25 +78,32 @@ export function buildings(b: Studio, g: Land) {
     const list = current.slots, slot = Math.floor(i * list.length / parts), s = list[slot]
     b.ghost = s ? !s.filled : !current.ready
     const age = time - state.times[slot]
-    const pop = !b.ghost && age >= 0 && age < .55 ? Math.exp(-8.2 * age) : 0
-    const lift = pop * sin(15 * age), sy = 1 - pop * cos(15 * age) * .95
+    const pop = !b.ghost && age >= 0 && age < .64 ? Math.exp(-7 * Math.max(0, age - .13)) : 0
+    const drop = pop && age < .13 ? 1 - (age / .13) ** 2 : 0
+    const impact = pop * cos(27 * (age - .13)) * ease(.09, .13, age)
+    const sy = 1 - impact * .141 + drop * .053
     const fall = current.broken && i >= parts / 2
-    b.push(0, fall ? -.07 : .15 * lift, fall ? .14 : 0, 0, 1 + .22 * lift, fall ? -.24 : 0, fall ? .29 : 0, sy * (fall ? .57 : 1))
+    b.push(0, fall ? -.07 : .38 * drop, fall ? .14 : 0, 0, 1 + .092 * impact, fall ? -.24 : .061 * drop, fall ? .29 : 0, sy * (fall ? .57 : 1))
     return current.colour && i >= parts / 2 ? accent : s?.m ? tint[s.m] : base
   }
   function end() { b.pop(); b.ghost = false }
+  const assembly = { b, part, end }
   function construct(o: ObjectView) {
     const ready = o.ready && !o.broken, kind = o.kind
-    accent = o.colour ? c.colours[o.colour] ?? c.turquoise : c.turquoise
-    const painted = o.colour ? accent : c.oak
+    const seed = state.seed, detailed = b.detail(o.x, state.pos.y, o.z)
+    accent = (o.colour && c.colours[o.colour]) || (o.centrepiece ? c.turquoise : c.lacquer[seed % c.lacquer.length])
+    const painted = o.colour ? accent : c.timber[seed % c.timber.length]
     let parts = 4
     let color: number
     b.ao(0, .015, 0, kind === 'garden_bed' ? 1.51 : 1.27, kind === 'footbridge' ? 1.87 : .92)
+    if (o.centrepiece) return tower(assembly, accent, time)
+    if (o.theme === 'tiny') return miniature(assembly, o, accent, time)
+    if (o.theme === 'flag') return flag(assembly, accent, seed, time)
     switch (kind) {
       case 'garden_bed':
         part(0, 4)
         b.piece('box', c.soil, 0, .126, 0, 1.54, .244, 1.052)
-        for (let j = 0; j < 76; j++) {
+        if (detailed) for (let j = 0; j < 76; j++) {
           const r = rand(.035, .118)
           b.piece('bud', pick(c.clods), rand(-.68, .68), .237, rand(-.433, .433), r, r * .57, r)
         }
@@ -103,7 +112,7 @@ export function buildings(b: Studio, g: Land) {
           color = part(k === 1 ? 2 : 1, 4, painted)
           b.piece('box', color, 0, .142, .518 * k, 1.628, .284, .095)
           b.piece('board', c.cut, 0, .273, .518 * k, 1.628, .046, .103)
-          for (let j = 0; j < 12; j++) b.piece('pip', j % 2 ? c.wood : c.tan, rand(-.589, .589), rand(.036, .228), k * .567, rand(.047, .143), .008, .004)
+          if (detailed) for (let j = 0; j < 12; j++) b.piece('pip', j % 2 ? c.wood : c.tan, rand(-.589, .589), rand(.036, .228), k * .567, rand(.047, .143), .008, .004)
           end()
         }
         color = part(3, 4, painted)
@@ -124,27 +133,35 @@ export function buildings(b: Studio, g: Land) {
           b.piece('cone', c.peach, 0, .38, .08, .073, .18, .04, 'clay', PI - .48)
           for (let i = -1; i <= 1; i++) b.piece('pip', c.fern, .059 + i * .036, .494, .086, .026, .065, .024, 'leaf', -i * .66)
           b.pop()
-          if (o.growth !== null) for (let i = -1; i <= 1; i++) for (let k = -1; k <= 1; k += 2) carrot(b, i * .469, k * .206, o.growth)
+          reset(seed + 17)
+          if (o.growth !== null) for (let i = -1; i <= 1; i++) for (let k = -1; k <= 1; k += 2) carrot(b, i * .469, k * .206, o.growth, detailed)
         }
         break
-      case 'bench':
+      case 'bench': {
         for (let k = -1; k <= 1; k += 2) {
           color = part(k === 1 ? 1 : 0, 4, c.wood)
           b.piece('box', color, k * .554, .182, 0, .174, .367, .541)
           b.piece('box', color, k * .554, .511, -.24, .093, .819, .097, 'clay', 0, 0, -.126)
           end()
         }
-        color = part(2, 4, painted)
-        for (let i = -1; i <= 1; i++) b.piece('box', color, 0, .387, i * .209, 1.511, .11, .196)
+        part(2, 4, painted)
+        const stone = o.slots[0]?.m === 'stone'
+        for (let i = -1; i <= 1; i++) b.piece('box', stone ? c.stones[seed % 4] : painted, 0, .387, i * .209, 1.511, .11, .196)
         end()
-        color = part(3, 4, painted)
-        for (let i = 0; i < 2; i++) b.piece('box', color, 0, .659 + i * .203, -.232 - i * .03, 1.51, .184, .095)
+        part(3, 4, painted)
+        if (seed % 3 === 0) {
+          for (let j = -3; j <= 3; j++) b.piece('box', j % 2 ? painted : accent, j * .203, .694, -.244, .19, .56 - .018 * j * j, .114, 'clay', 0, 0, -.126)
+        } else {
+          for (let i = 0; i < 2; i++) b.piece('box', i || seed % 3 === 1 ? accent : painted, 0, .659 + i * .203, -.232 - i * .03, 1.51, .184, .095)
+          if (seed % 2) b.piece('star', c.butter, 0, .845, -.19, .114)
+        }
         end()
         if (ready) {
-          for (let k = -1; k <= 1; k += 2) for (let i = 0; i < 2; i++) b.piece('pip', c.bark, .554 * k, .659 + i * .203, -.18 - i * .03, .029)
-          if (o.x > 0 && air.day.value > .3) bluebird(b, time, .32, .951, -.251, .58)
+          if (detailed) for (let k = -1; k <= 1; k += 2) for (let i = 0; i < 2; i++) b.piece('pip', c.bark, .554 * k, .659 + i * .203, -.18 - i * .03, .029)
+          if (seed % 4 === 0 && air.day.value > .3) bluebird(b, time, .32, .951, -.251, .58)
         }
         break
+      }
       case 'shelter':
         for (let k = -1; k <= 1; k += 2) {
           color = part(k === 1 ? 1 : 0, 4, c.wood)
@@ -154,15 +171,15 @@ export function buildings(b: Studio, g: Land) {
           }
           b.piece('box', color, k * .508, .285, 0, .998, .167, 1.62)
           end()
-          color = part(k === 1 ? 3 : 2, 4, c.straw)
+          part(k === 1 ? 3 : 2, 4, c.straw)
           b.push(k * .609, 2.031, 0, 0, 1, -k * .488)
-          for (let i = -5; i <= 5; i++) b.piece('box', color, 0, 0, i * .187, 1.452, .193, .205)
+          for (let i = -5; i <= 5; i++) b.piece('box', (i + seed) % 3 ? accent : c.linen, 0, 0, i * .187, 1.452, .193, .205)
           b.piece('box', c.wood, 0, -.063, 1.034, 1.472, .145, .128)
           b.pop(); end()
         }
         if (ready) {
           b.piece('box', accent, 0, 2.371, 0, .199, .175, 2.214)
-          for (let i = -3; i <= 3; i++) b.piece('flag', c.flags[i + 3 > 4 ? i - 2 : i + 3], i * .227, 1.802 + .02 * i * i, 1, .109, .22, .029, 'flag')
+          for (let i = -3; i <= 3; i++) b.piece('flag', c.flags[(i + 3 + seed) % 5], i * .227, 1.802 + .02 * i * i, 1, .109, .22, .029, 'flag')
         }
         break
       case 'chest': case 'handcart': {
@@ -212,7 +229,7 @@ export function buildings(b: Studio, g: Land) {
           for (let j = -1; j <= 1; j += 2) b.piece('ring', c.linen, j * .711, h - .076, 0, .085, .085, .085, 'clay', 0, 0, PI / 2)
         }
         if (ready && gate) {
-          for (let i = -3; i <= 3; i++) b.piece('flag', c.flags[(i + 3) % 5], i * .189, h - .316, .05, .087, .179, .024, 'flag')
+          for (let i = -3; i <= 3; i++) b.piece('flag', c.flags[(i + 3 + seed) % 5], i * .189, h - .316, .05, .087, .179, .024, 'flag')
         } else if (ready) {
           for (let j = 0; j < min(o.rackLoad, 8); j++) {
             const x = (j % 4 - 1.5) * .31, y = h - .234 - .601 * Math.floor(j / 4)
@@ -245,7 +262,7 @@ export function buildings(b: Studio, g: Land) {
           b.link(c.cut, 0, .891, .261, 0, .891, .47, .026)
         }
     }
-    if (o.slots.length > parts) {
+    if (o.slots.length > parts && (detailed || !ready)) {
       for (let i = 0; i < o.slots.length; i++) {
         color = part(i, o.slots.length, c.honey)
         const span = kind === 'handcart' || kind === 'chest' ? .94 : 1.61
@@ -278,7 +295,12 @@ export function buildings(b: Studio, g: Land) {
         }
       }
       const fresh = state.id !== o.id
-      if (fresh) { state.times.fill(-100); state.id = o.id; state.filled = 0 }
+      if (fresh) {
+        state.times.fill(-100); state.id = o.id; state.filled = 0
+        let seed = 2522
+        for (let k = 0; k < o.id.length; k++) seed = (Math.imul(seed, 31) + o.id.charCodeAt(k)) >>> 0
+        state.seed = seed
+      }
       let bits = 0
       for (let j = 0; j < o.slots.length; j++) if (o.slots[j].filled) {
         bits |= 1 << j
@@ -287,10 +309,14 @@ export function buildings(b: Studio, g: Land) {
       state.filled = bits
       const cross = o.kind === 'footbridge', y = cross ? 0 : g.heightAt(o.x, o.z)
       bridge ||= cross
-      state.pos.set(o.x, y + (heights[o.kind] ?? 1.5) * (o.broken ? .61 : 1), o.z)
-      reset(2522 + i)
+      const height = o.centrepiece ? 4.39 : o.theme === 'tiny' ? 1 : o.theme === 'flag' ? 2.46 + state.seed % 5 * .1 : heights[o.kind] ?? 1.5
+      state.pos.set(o.x, y + height * (o.broken ? .61 : 1), o.z)
+      reset(state.seed)
       b.push(o.x, y, o.z, o.rotation)
+      if (height > 1.53) b.obstruction(o.centrepiece ? .77 : o.theme ? .294 : .96, height)
+      if (!o.ready && !cross) site(b, o)
       current = o; construct(o)
+      decorate(b, o, height, time)
       b.pop()
     }
     if (!bridge && m.bridge) {
@@ -323,7 +349,11 @@ export function buildings(b: Studio, g: Land) {
       const p = m.loose[i]
       b.push(p.x, g.heightAt(p.x, p.z), p.z, i * 2.4)
       b.ao(0, .014, 0, .55, .467)
-      bundle(b, p.m)
+      if (p.special) {
+        const h = .259 + .074 * sin(time * 2.094 + i)
+        b.piece('star', c.butter, 0, h, 0, .228, .228, .228, 'glow', .242, time)
+        halo(b, 0, h, 0, .704)
+      } else bundle(b, p.m)
       b.pop()
     }
     reset(712)

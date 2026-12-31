@@ -6,6 +6,7 @@
 // reaching it. Nothing here reads the wall clock or a random number.
 import type { ActorView, Cue, Emotion, Icon, Motion, SceneModel } from "../types.ts";
 import { asMaterial, captionStep, type Habit, habitOf, HANDS_ON, kindIcon, opMotion, patience, REACTIONS, reasonIcon, SITTING, textIcon } from "./acting.ts";
+import { designOf, themeOf, wordsOf } from "./names.ts";
 import { byId, clamp, hash, type RawActor, type RawEvent, type RawFrame, type RawSession, type RawState, type RawStep, type RawWorld, TICK_HZ, type Tile, turn } from "./data.ts";
 import { Layout, type Spot, spotsAt } from "./layout.ts";
 import { centre, Nav, type Pt } from "./nav.ts";
@@ -49,7 +50,11 @@ interface Actor {
   acts: Act[]; pause: number; restSince: number; stuck: number; side: number;
   exit: Pt | null; wasRaining: boolean;
   fill: Fill | null; fillN: number; nextFill: number; gone: number | null;
+  errand: Errand | null; prop: string | null; sway: number; rock: number;
 }
+/** One of the crew at the shared build: fetch a piece, bring it, fit it. */
+interface Errand { n: number; phase: "work" | "fetch"; until: number }
+interface Handover { tick: number; from: string; to: string; hold: number }
 
 interface Later { t: number; run: () => void }
 interface Flag { id: string; actor: string; x: number; z: number; state: "waiting" | "right" | "wrong"; until: number }
@@ -91,6 +96,9 @@ export class VillageSim {
   private lastCue = new Map<string, number>();
   private loosePos = new Map<string, Pt & { tile: string }>();
   private wet = 0;
+  private party: { from: number; until: number; next: number; spots: Map<string, Spot> } | null = null;
+  private gifts = new Map<number, Handover>();
+  private crewIds: string[] | null = null;
   private homeOf: Map<string, Spot & { sleep: boolean }> | null = null;
 
   constructor(terrain: string[], opts: SimOptions = {}) {
@@ -107,6 +115,8 @@ export class VillageSim {
     if (v === this.isLive) return;
     this.isLive = v;
     this.homeOf = null;
+    this.crewIds = null;
+    if (this.party) return;                 // the party outlasts the session a little
     for (const a of this.actors.values()) { a.spot = null; a.fill = null; a.nextFill = this.time + 6 + hash(a.id) % 20; }
   }
 
@@ -138,6 +148,7 @@ export class VillageSim {
     if (!people.length) (state.rules?.players ?? ["pai", "kai", "olu"]).forEach((id) =>
       people.push({ id, kind: "character", x: 32, y: 20 }));
     for (const p of people) this.enter(p, p.kind as Actor["kind"], this.T);
+    if (live && raw.show?.celebrating) this.startParty(Infinity);
     this.settleAll();
   }
 
@@ -166,18 +177,22 @@ export class VillageSim {
     }
     for (const [rows, kind] of [[f.characters, "character"], [f.residents, "resident"]] as const)
       for (const r of rows ?? []) this.follow(r, kind, t);
-    if (f.objects || f.weather) this.at(t, () => {
-      if (f.objects) { this.world.setObjects(f.objects); this.relayout(); }
-      if (f.weather) this.world.raining = !!f.weather.raining;
-    });
+    if (f.objects || f.weather || f.loose || f.sources || f.paths) this.at(t, () => { this.world.setFrame(f); this.relayout(); });
   }
+
+  /** Replays: where one actor is at `tick`, on its own track, between frames. */
+  guide(r: RawActor, kind: Actor["kind"], tick: number) { this.follow(r, kind, tick / TICK_HZ); }
 
   onEvent(e: RawEvent) {
     if (e.superseded || this.seen.has(e.seq)) return;
     this.seen.add(e.seq);
     if (!REACTIONS[e.kind] && !["step_started", "step_done", "step_skipped", "visit_started", "visit_ended", "invite_answered",
-      "guess_resolved", "object_worn", "source_refilled", "stones_washed_ashore"].includes(e.kind)) return;
+      "guess_resolved", "act_started", "prize_found", "celebration", "gift_given", "_carry", "_now", "object_worn", "source_refilled", "stones_washed_ashore"].includes(e.kind)) return;
     const a = e.actor ? this.actors.get(e.actor) : undefined;
+    if (a && e.kind === "gift_given" && !e.mute && e.tick > this.quietBefore) {
+      const to = String(e.data?.to ?? e.subjects?.[0] ?? "");
+      if (this.actors.has(to)) this.gifts.set(e.seq, { tick: e.tick, from: a.id, to, hold: this.time + 7 });
+    }
     if (a) insert(a.events, e, (x) => x.tick);
     else this.at(e.tick / TICK_HZ, () => this.globalEvent(e));
   }
@@ -193,13 +208,14 @@ export class VillageSim {
   /** Everything still to come is dropped; people stay exactly where they are. */
   forget() {
     this.global = [];
+    this.gifts.clear();
     this.frameTick = -Infinity;
     for (const a of this.actors.values()) { a.track = a.track.slice(-1); a.descs = []; a.events = []; }
   }
 
   // --- the clock ----------------------------------------------------------------
 
-  private delay() { return this.fixedDelay ?? clamp(this.gap + LEAD, 1.1, 3); }
+  private delay() { return this.fixedDelay ?? clamp(this.gap + LEAD + 0.4, 1.5, 3); }
 
   sample(now: number): SceneModel {
     const dt = this.last === null ? 0 : Math.max(0, now - this.last);
@@ -241,11 +257,15 @@ export class VillageSim {
     this.T += h * rate;
     this.runGlobal();
     this.wet = clamp(this.wet + (this.world.raining ? h : -h) / 25, 0, 1);
+    if (this.party) this.partyTime();
     const all = [...this.actors.values()];
     for (const a of all) {
       this.advance(a, h * rate);
       this.decide(a);
       this.walk(a, h, all);
+      const hop = this.party && a.settled !== null && (this.acting(a)?.motion ?? this.dance(a)) !== "wave";
+      if (hop) a.rock = a.spot?.face ?? 0;
+      a.sway += ((hop && this.party ? Math.sin((this.time - this.party.from) * 4) * 0.13 : 0) - a.sway) * Math.min(1, 7 * h);
     }
     this.separate(all, h);
     this.meetings(all);
@@ -263,7 +283,7 @@ export class VillageSim {
       t, track: [{ t, x: r.x, y: r.y }], descs: [], events: [], route: null, leg: 0, goal: null, goalLeft: 0,
       spot: null, settled: null, seated: false, step: null, stepEnds: null, greeted: -99, now: "", carry: [], carryKnown: false, thinking: false, blocked: null,
       acts: [], pause: 0, restSince: this.time, stuck: 0, side: hash(r.id) % 2 ? 1 : -1, exit: null, wasRaining: this.world.raining, fill: null, fillN: 0,
-      nextFill: this.time + 4 + hash(r.id) % 9, gone: null };
+      nextFill: this.time + 4 + hash(r.id) % 9, gone: null, errand: null, prop: null, sway: 0, rock: 0 };
     this.actors.set(r.id, a);
     this.describe(a, this.desc(r, t));
     return a;
@@ -324,21 +344,28 @@ export class VillageSim {
 
   private advance(a: Actor, dt: number) {
     const lag = this.T - a.t;
-    let to = Math.min(this.T, a.t + dt * (lag > 0.05 ? 1.3 : 1));
+    let to = Math.min(this.T, a.t + dt * (lag > 2 ? 1.6 : lag > 0.05 ? 1.3 : 1));
+    for (const g of this.gifts.values())            // news of a gift came late: stand still until it is here
+      if (g.to === a.id && a.t > g.tick / TICK_HZ && this.time < g.hold && !this.manual) { a.pause = this.time + 0.2; if (lag < MAX_LAG + 5) to = a.t; }
     if (a.pause > this.time && lag < 2.5) to = Math.min(to, a.t);
-    if (lag < MAX_LAG) {
+    const due = a.events.find((e) => this.handsOn(e)), giving = due?.kind === "gift_given" && due.tick / TICK_HZ - a.t < 0.1;
+    if (lag < (giving ? MAX_LAG + 4 : MAX_LAG)) {
       // Wait for the feet: don't show a result, or walk off, before the work was seen.
-      const due = a.events.find((e) => this.handsOn(e)), leave = this.leaves(a);
+      const leave = this.leaves(a);
       const busy = !!due || (a.step !== null && HANDS_ON.has(a.step.op));
-      const ready = a.settled !== null && this.time - a.settled > LEARN_MS && !a.fill;
-      if (busy && !ready && !this.trackAt(a, a.t).moving && this.focus(a)) to = Math.min(to, Math.max(a.t, Math.min(due ? due.tick / TICK_HZ : Infinity, leave) - 0.02));
+      const gift = due?.kind === "gift_given" ? this.actors.get(String(due.data?.to ?? due.subjects?.[0])) : undefined;
+      const ready = a.settled !== null && this.time - a.settled > LEARN_MS && !a.fill && (!gift || (dist(a, gift) < 1.7 && gift.v < 0.1));
+      if (busy && !ready && !this.trackAt(a, a.t).moving && (giving || this.focus(a))) to = Math.min(to, Math.max(a.t, Math.min(due ? due.tick / TICK_HZ : Infinity, leave) - 0.02));
     }
+    if (lag < MAX_LAG + 5) for (const g of this.gifts.values())      // someone is on their way with something for us
+      if (g.to === a.id) to = Math.min(to, Math.max(a.t, g.tick / TICK_HZ - 0.02));
     a.t = Math.max(a.t, to);
     this.catchUp(a);
     if (a.stepEnds !== null && a.t > a.stepEnds) { a.step = null; a.stepEnds = null; }      // steps follow each other a tick apart
   }
   private handsOn(e: RawEvent): boolean {
-    return ["pickup", "drop", "piece_placed", "object_first_ready", "object_repaired", "tool_repaired", "object_used", "shared_meal",
+    if (e.mute) return false;
+    return ["gift_given", "pickup", "drop", "piece_placed", "object_first_ready", "object_repaired", "tool_repaired", "object_used", "shared_meal",
       "object_dismantled"].includes(e.kind) || (e.kind === "step_done" && e.data?.op === "plant");
   }
 
@@ -389,7 +416,7 @@ export class VillageSim {
     this.change(e, null);
     if (e.kind === "session_opened") this.live = true;
     if (e.kind === "session_closed") this.live = false;
-    if (quiet || !r) return;
+    if (this.showEvent(e, quiet) || quiet || !r || (e.kind === "object_moved" && !e.actor)) return;
     const p = o ? this.where(o.id) : e.kind.startsWith("tool_") ? centre(this.world.places.workshop ?? [38, 27]) : centre(this.world.places.square ?? [32, 20]);
     const icon = this.icon(e, r, null);
     if (r.cue && (e.kind !== "shared_meal" || !this.recently(`meal:${o?.id}`, 20)))
@@ -404,6 +431,13 @@ export class VillageSim {
     const d = e.data ?? {}, quiet = e.tick <= this.quietBefore, o = this.world.objectOf(e);
     const text = e.public_text ?? "";
     this.change(e, a);
+    if (e.kind === "gift_given") this.gifts.delete(e.seq);
+    if (e.kind === "_carry") { a.carry = Array.isArray(d.materials) ? d.materials as string[] : []; a.carryKnown = true; return; }
+    if (e.kind === "_now") { this.describe(a, { t: a.t, now: captionStep(d.now as string)?.op === "rest" ? "resting" : captionStep(d.now as string) ? "" : d.now as string, steps: undefined, blocked: undefined, thinking: false, carry: null }); return; }
+    if (e.mute) {                   // it happened, but there was no time to walk there and show it
+      if (e.kind === "object_first_ready" && o && !quiet) this.cue({ type: "built", actor: null, object: o.id, icon: kindIcon(o.kind), ...this.where(o.id), interest: 0.7 });
+      return;
+    }
     if (quiet) {                    // history: the snapshot already shows what came of it
       if (e.kind === "step_blocked" && a.blocked && a.blocked.reason === d.reason) a.blocked.since = Math.min(a.blocked.since, this.time - (a.t - e.tick / TICK_HZ));
       return;
@@ -411,7 +445,7 @@ export class VillageSim {
     if (e.kind === "step_started") {
       a.stepEnds = null;
       const m = /^[^:]+: ([a-z_]+)(?: (\S+))?$/.exec(text), op = typeof d.op === "string" ? d.op : m?.[1] ?? "idle";
-      a.step = { id: e.subjects?.[0] ?? null, op, target: m && m[1] === op ? m[2] ?? null : a.step?.op === op ? a.step.target : null, habit: !!d.habit };
+      a.step = { id: e.subjects?.[0] ?? null, op, target: typeof d.target === "string" ? d.target : m && m[1] === op ? m[2] ?? null : a.step?.op === op ? a.step.target : null, habit: !!d.habit };
     }
     if (e.kind === "visit_started") {
       const who = (e.subjects ?? []).filter((s) => s !== a.id && this.actors.has(s));
@@ -432,6 +466,9 @@ export class VillageSim {
       return;
     }
     if (e.kind === "guess_resolved") { this.guessed(a, e); return; }
+    if (e.kind === "gift_given") { this.give(a, e); return; }
+    if (e.kind === "prize_taken") { this.holdUp(a); return; }
+    if (e.kind === "chatter" && d.cheer) { this.cheerFor(a, o ? this.where(o.id) : null); return; }
     if (/^step_(done|failed|skipped)$/.test(e.kind)) {
       const op = d.op ?? a.step?.op;
       if (a.step && (a.step.id === null || a.step.id === e.subjects?.[0])) a.stepEnds = a.t + 0.7;
@@ -467,7 +504,9 @@ export class VillageSim {
       this.talk(a, who ?? null, icon, r.emotion ?? "happy", r.secs ?? 2.6, r.cue ? { type: r.cue, interest: r.interest ?? 0.3 } : null, r.motion);
       return;
     }
-    if (r.cue) this.cue({ type: r.cue, actor: a.id, object: o?.id ?? null, icon: icon ?? undefined, x: a.x, z: a.z, interest: r.interest ?? 0.3 });
+    const at = o && ON_SITE.has(e.kind) ? this.where(o.id) : a, main = o !== null && o.id === this.world.centre;
+    if (r.cue) this.cue({ type: r.cue, actor: a.id, object: o?.id ?? null, icon: icon ?? undefined, x: at.x, z: at.z, interest: Math.min(1, (r.interest ?? 0.3) + (main ? 0.15 : 0)) });
+    if (main && e.kind === "piece_placed") this.applaud(a, this.where(o.id));
     this.act(a, { motion: r.motion ?? null, emotion: r.emotion ?? null, icon, mood: r.mood, secs: r.secs ?? 2, rank: 3, face: o ? this.where(o.id) : null });
     if (e.kind === "object_first_ready" || e.kind === "wish_granted" || e.kind === "moment_marked")
       for (const b of this.actors.values()) if (b !== a && !this.sleeping(b) && dist(a, b) < 6)
@@ -567,14 +606,20 @@ export class VillageSim {
     }
   }
   private guessed(a: Actor, e: RawEvent) {
-    const f = this.flags.find((x) => x.id === e.subjects?.[0]), ok = e.data?.ok;
+    const ok = e.data?.ok, id = e.subjects?.[0] ?? "", o = this.world.objects.get(id);
+    let f = this.flags.find((x) => x.id === id);
+    if (o && !f) {                            // the guess is a flag someone built: mark it where it stands
+      const p = this.where(id), at = this.nav.nearestFree(p.x + 0.9, p.z + 0.7);
+      f = { id, actor: a.id, x: at.x, z: at.z, state: "waiting", until: 0 };
+      this.flags.push(f);
+    }
     if (typeof ok !== "boolean") {            // nothing settled it: a shrug
       if (f) f.until = this.time + 2;
       this.act(a, { emotion: "curious", icon: "question", secs: 2, rank: 3 });
       return;
     }
-    if (f) { f.state = ok ? "right" : "wrong"; f.until = this.time + 14; }
-    this.cue({ type: ok ? "guess_right" : "guess_wrong", actor: a.id, icon: ok ? "check" : "cross", x: a.x, z: a.z, interest: 0.75 });
+    if (f) { f.state = ok ? "right" : "wrong"; f.until = this.time + (o ? 60 : 14); }
+    this.cue({ type: ok ? "guess_right" : "guess_wrong", actor: a.id, object: o?.id ?? null, icon: ok ? "check" : "cross", ...(o ? this.where(id) : xz(a)), interest: 0.75 });
     this.act(a, { motion: ok ? "cheer" : "look", emotion: ok ? "happy" : "sad", icon: ok ? "check" : "cross", secs: 2.8, rank: 4 });
   }
 
@@ -585,10 +630,10 @@ export class VillageSim {
   private relayout() {
     this.nav.setOverlays(this.world.bridge, this.world.paths);
     const src = [...this.world.sources.values()].map((s) => centre([s.x, s.y]));
-    if (!this.layout.update([...this.world.objects.values()], src, this.world.places)) return;
+    if (!this.layout.update([...this.world.objects.values()], src, this.world.places, this.world.centre)) return;
+    if (this.party) this.party.spots.clear();
     this.homeOf = null;
-    {      for (const a of this.actors.values()) if (a.spot) a.spot.key = "";       // look for a place again
-    }
+    for (const a of this.actors.values()) if (a.spot) a.spot.key = "";       // look for a place again
   }
   private where(id: string): Pt {
     const p = this.layout.placed.get(id);
@@ -654,7 +699,11 @@ export class VillageSim {
   /** The thing this actor is busy with right now, if it is within reach. */
   private focus(a: Actor): (Focus & { op: string }) | null {
     const due = a.events.find((e) => this.handsOn(e));
-    if (due && due.tick / TICK_HZ - a.t < 3) {
+    if (due?.kind === "gift_given" && due.tick / TICK_HZ - a.t < 3) {
+      const b = this.actors.get(String(due.data?.to ?? due.subjects?.[0]));
+      if (b && this.awaits(b, due.tick) && dist(b, centre(this.tile(a))) < 6) return { id: b.id, kind: "actor", what: "actor", at: b, op: "give" };
+    }
+    if (due && due.kind !== "gift_given" && due.tick / TICK_HZ - a.t < 3) {
       const op = { pickup: "pickup", drop: "drop", piece_placed: "place", object_first_ready: "place", object_repaired: "repair",
         object_used: "use", shared_meal: "harvest", step_done: "plant", object_dismantled: "dismantle" }[due.kind];
       const target = typeof due.data?.from === "string" ? due.data.from : this.world.objectOf(due)?.id ?? (due.kind === "step_done" ? a.step?.target ?? null : null);
@@ -664,6 +713,11 @@ export class VillageSim {
     if (!a.step) return null;
     const f = this.resolve(a, a.step.target, a.step.op);
     return f ? { ...f, op: a.step.op } : null;
+  }
+
+  /** Has this one stopped, at the right moment, to be given something? */
+  private awaits(b: Actor, tick: number): boolean {
+    return b.v < 0.1 && b.t > tick / TICK_HZ - 0.1 && (!this.manual || dist(b, centre(this.tile(b))) < 3);
   }
 
   private spotsFor(a: Actor, f: Focus | null, sit: boolean, tile: Tile): Spot[] {
@@ -677,20 +731,44 @@ export class VillageSim {
       }
     };
     const placed = f?.what === "object" ? this.layout.placed.get(f.id) : undefined;
-    if (placed && placed.kind !== "footbridge") out.push(...spotsAt(placed, sit));
-    else if (f?.what === "source") ring(f.at, [0.95, 1.2], 8, true);
-    else if (f?.what === "actor") ring(this.actors.get(f.id)?.spot ?? f.at, [0.95, 1.2], 8, true);
-    else if (f?.what === "piece") ring(f.at, [0.4, 0.6], 8, true);
-    out.push({ ...c, face: null, seat: false, entry: null });
-    ring(c, [0.95, 1.5, 2.1, 2.7, 3.4, 4.2], 12, false);
+    if (placed && f?.id === this.world.centre) out.push(...this.sides(placed, a));
+    else if (placed && placed.kind !== "footbridge") out.push(...spotsAt(placed, sit));
+    else if (f?.what === "source") ring(f.at, [1.05, 1.35], 8, true);
+    else if (f?.what === "actor") {
+      // Beside them as the viewer sees it, so both faces show.
+      const o = this.actors.get(f.id)?.spot ?? f.at, from = toward(o, a);
+      ring(o, [1.16, 1.4], 12, true);
+      out.sort((p, q) => cost(p) - cost(q));
+      function cost(p: Pt) { const an = toward(o, p); return Math.abs(turn(from, an)) * 0.6 + Math.abs(Math.cos(an)) * 1.4 + dist(o, p); }
+    } else if (f?.what === "piece") ring(f.at, [0.4, 0.6], 8, true);
+    const square = this.isSquare(tile);
+    if (!square) out.push({ ...c, face: null, seat: false, entry: null });
+    // More than one: a loose arc open towards the viewer, never a huddle of backs.
+    for (const [r, n] of square ? [[2.4, 6], [3.5, 8]] : [[1.2, 5], [2.3, 8], [3.4, 11]]) out.push(...arc(c, r, n));
+    ring(c, [1.5, 2.7, 4.2, 5.5], 12, false);
     return out;
+  }
+
+  /** Round the shared build everyone has a side of their own, so help comes from all directions. */
+  private sides(o: Pt, a: Actor): Spot[] {
+    const i = [...this.actors.keys()].sort().indexOf(a.id), want = [-0.62, 0.62, 1, -0.36, 0.36, -0.82, 0.82][i % 7] * Math.PI;
+    const all: Spot[] = [];
+    for (const r of [1.85, 2.1]) for (let k = -10; k <= 10; k++) {
+      const an = k * Math.PI / 11, p = { x: o.x + Math.sin(an) * r, z: o.z + Math.cos(an) * r };
+      if (Math.abs(an) > 0.6) all.push({ ...p, face: toward(p, o), seat: false, entry: null });
+    }
+    return all.sort((p, q) => Math.abs(turn(want, toward(o, p))) + dist(o, p) - Math.abs(turn(want, toward(o, q))) - dist(o, q));
+  }
+  private isSquare(t: Tile): boolean {
+    const q = this.world.places.square ?? [32, 20];
+    return Math.abs(t[0] - q[0]) <= 1 && Math.abs(t[1] - q[1]) <= 1;
   }
 
   private choose(a: Actor, spots: Spot[], key: string, tile: string) {
     const others = [...this.actors.values()].filter((b) => b !== a && b.spot);
     const ok = (s: Spot) => {
       if (s.seat ? s.entry && !this.nav.free(s.entry.x, s.entry.z) : !this.nav.free(s.x, s.z)) return false;
-      return !others.some((b) => dist(b.spot as Spot, s) < (s.seat && b.spot?.seat ? 0.7 : ROOM));
+      return !others.some((b) => dist(b.spot as Spot, s) < (s.seat && b.spot?.seat ? 0.95 : ROOM));
     };
     const s = spots.find(ok) ?? { ...this.nav.nearestFree(a.x, a.z), face: null, seat: false, entry: null };
     a.spot = { ...s, key, tile };
@@ -719,8 +797,14 @@ export class VillageSim {
   // --- what to do next -----------------------------------------------------------------------
 
   private decide(a: Actor) {
+    if (this.party) { this.atParty(a); return; }
     if (!this.live) { this.atHome(a); return; }
-    const p = this.trackAt(a, a.t + LEAD);
+    if (this.onCrew(a)) { this.crewWork(a); return; }
+    // Look ahead along the track, but not past work that is due here first.
+    const due = a.events.find((e) => this.handsOn(e)), stay = due !== undefined && due.tick / TICK_HZ - a.t < 3 && due.tick / TICK_HZ <= this.leaves(a) + 0.3 && !this.trackAt(a, a.t).moving;
+    let ahead = stay ? a.t : a.t + LEAD;
+    for (const g of this.gifts.values()) if (g.to === a.id && a.t <= g.tick / TICK_HZ) ahead = Math.min(ahead, g.tick / TICK_HZ - 0.03);
+    const p = this.trackAt(a, ahead);
     if (p.moving) {
       a.spot = null;
       a.fill = null;
@@ -746,9 +830,19 @@ export class VillageSim {
     }
     this.fillTime(a, tile);
     if (a.fill) { this.follows(a, a.fill, tile, name); return; }
-    const key = `${name}|${f?.id ?? ""}|${sit}`;
+    if (!f && this.isSquare(tile)) {                    // time to spare in the square: a seat, or a place in the round
+      const home = this.homes().get(a.id);
+      if (home && a.spot?.key !== "square") {
+        a.spot = { ...home, key: "square", tile: name };
+        a.settled = null;
+        this.goTo(a, home, home.entry);
+      }
+      if (home) return;
+    }
+    const near = f && "op" in f && f.op === "give" ? this.actors.get(f.id) : undefined;
+    const key = `${name}|${f?.id ?? ""}|${sit}${near && near.v < 0.1 ? `@${near.x.toFixed(1)},${near.z.toFixed(1)}` : ""}`;
     if (a.spot?.key === key) return;
-    if (!f && a.spot && a.spot.key && !a.spot.key.startsWith("fill") && a.spot.tile === name) { a.spot.key = key; return; }
+    if (!f && a.spot && a.spot.key && !/^(fill|crew|home|party)/.test(a.spot.key) && a.spot.tile === name) { a.spot.key = key; return; }
     this.choose(a, this.spotsFor(a, f, sit, tile), key, name);
   }
 
@@ -781,7 +875,8 @@ export class VillageSim {
 
   /** Nobody stands like a post: between duties they potter, chat with a neighbour or stroll. */
   private fillTime(a: Actor, tile: Tile) {
-    const due = a.events.find((e) => this.handsOn(e)), free = Math.min(this.live ? this.leaves(a) : Infinity, due ? due.tick / TICK_HZ : Infinity) - a.t;
+    const due = a.events.find((e) => this.handsOn(e)), free = Math.min(this.live ? this.leaves(a) : Infinity, due ? due.tick / TICK_HZ : Infinity,
+      ...[...this.gifts.values()].filter((g) => g.to === a.id).map((g) => g.tick / TICK_HZ)) - a.t;
     const duty = this.live && ((a.step && HANDS_ON.has(a.step.op)) || free < 3);
     if (a.fill && (duty || this.time > a.fill.until || this.world.raining !== a.wasRaining)) {
       a.fill = null;
@@ -798,6 +893,10 @@ export class VillageSim {
       a.fill = { ...f, begun: false, until: this.time + Math.min(far / 1.1 + stay, free - far / WALK) };
       return true;
     };
+    if (this.world.raining && this.live && dice < 8) {          // under the nearest roof, if there is room
+      const roof = this.thingNear(a, "shelter", this.manual ? 12 : 5);
+      if (roof && begin({ kind: "work", with: null, focus: roof, at: null, motion: "sit" }, dist(roof.at, a), 14)) return;
+    }
     if (dice < 4) {
       let b: Actor | null = null, bd = Math.max(4, this.roam * 0.8);
       for (const o of this.actors.values()) {
@@ -836,13 +935,11 @@ export class VillageSim {
     if (this.homeOf) return this.homeOf;
     const sq = centre(this.world.places.square ?? [32, 20]), awake: Spot[] = [], beds: Spot[] = [];
     for (const [, o] of [...this.layout.placed].map(([id, o]) => [{ id }, o] as const).sort((p, q) => byId(p[0], q[0]))) {
-      if (dist(o, sq) > 9 || (o.kind !== "bench" && o.kind !== "shelter")) continue;
+      if (dist(o, sq) > 10 || (o.kind !== "bench" && o.kind !== "shelter")) continue;
       (o.kind === "bench" ? awake : beds).push(...spotsAt(o, true).filter((s) => s.seat && s.entry && this.nav.free(s.entry.x, s.entry.z)));
     }
-    for (const r of [1.35, 2.2, 3.1]) for (let k = 0; k < 6; k++) {
-      const an = (k + 0.5) * Math.PI / 3 + (r > 2 ? Math.PI / 6 : 0), p = { x: sq.x + Math.sin(an) * r, z: sq.z + Math.cos(an) * r };
-      if (this.nav.free(p.x, p.z) && !awake.some((s) => dist(s, p) < ROOM || (s.entry && dist(s.entry, p) < ROOM))) awake.push({ ...p, face: toward(p, sq), seat: false, entry: null });
-    }
+    for (const [r, n] of this.world.centre ? [[2.6, 6], [3.6, 7]] : [[1.5, 5], [2.6, 7], [3.7, 9]]) for (const p of arc(sq, r, n))
+      if (this.nav.free(p.x, p.z) && !awake.some((s) => dist(s, p) < ROOM || (s.entry && dist(s.entry, p) < ROOM))) awake.push(p);
     // Neighbours on every bench first would leave the ring empty: fill one, then the other.
     const seats = awake.filter((s) => s.seat), ring = awake.filter((s) => !s.seat), order: Spot[] = [];
     while (seats.length || ring.length) order.push(...seats.splice(0, 2), ...ring.splice(0, 1));
@@ -869,10 +966,161 @@ export class VillageSim {
 
   private sleeping(a: Actor): boolean {
     if (a.settled === null || a.fill) return false;
+    if (this.party || a.errand) return false;
     if (!this.live) return !!this.homes().get(a.id)?.sleep || /^asleep/.test(a.now) && hash(a.id) % 2 === 0;
-    if (/^asleep/.test(a.now)) return true;
+    if (/^asleep/.test(a.now)) return this.leaves(a) === Infinity || this.leaves(a) - a.t > 3;
     // A long rest under a roof turns into a nap.
     return a.step?.op === "rest" && a.seated && this.time - a.settled > 60 && this.focus(a)?.kind === "shelter";
+  }
+
+  // --- the show ------------------------------------------------------------------------------
+
+  /** The kinds the show adds that need more than a table row. True when handled. */
+  private showEvent(e: RawEvent, quiet: boolean): boolean {
+    const d = e.data ?? {}, sq = centre(this.world.places.square ?? [32, 20]);
+    if (e.kind === "session_opened" && !quiet) for (const a of this.actors.values()) a.pause = Math.max(a.pause, this.time + 2);
+    if (e.kind === "session_closed" && this.party) this.party.until = Math.min(this.party.until, this.time + 18);
+    if (e.kind === "act_started") {
+      this.crewIds = null;
+      this.relayout();
+      if (quiet) return true;
+      const act = this.world.act, icon: Icon = act === "opening" ? "hammer" : act === "finale" ? "party" : "star";
+      this.cue({ type: "act", actor: null, object: this.world.centre, icon, ...sq, interest: act === "opening" ? 0.95 : 0.7 });
+      for (const a of this.actors.values()) if (!this.sleeping(a)) this.act(a, { motion: act === "middle" ? null : "cheer", emotion: "happy",
+        icon: hash(a.id) % 2 ? icon : null, face: dist(a, sq) < 9 ? sq : null, delay: hash(a.id) % 12 / 10, secs: 2.2, rank: 2 });
+      return true;
+    }
+    if (e.kind === "prize_found") {
+      if (quiet) return true;
+      const piece = this.world.loose.get(String(d.piece ?? e.subjects?.[0])), p = piece ? this.piecePos(piece) : sq;
+      this.cue({ type: "prize", actor: null, icon: "prize", ...p, interest: 0.75 });
+      for (const a of this.actors.values()) if (!this.sleeping(a)) this.act(a, { motion: "look", emotion: "surprised", icon: hash(a.id) % 3 ? "prize" : "exclaim", face: p, delay: 0.4 + hash(a.id) % 10 / 10, secs: 2.2, rank: 2 });
+      return true;
+    }
+    if (e.kind === "celebration") {
+      if (!this.live) return true;
+      this.startParty(Infinity);
+      if (!quiet) this.cue({ type: "party", actor: null, object: this.world.centre, icon: "party", ...sq, interest: 1 });
+      return true;
+    }
+    return false;
+  }
+
+  /** Handed over face to face; both light up. */
+  private give(a: Actor, e: RawEvent) {
+    const b = this.actors.get(String(e.data?.to ?? e.subjects?.[0])), swap = e.data?.swap === true;
+    if (!b) return;
+    const close = dist(a, b) < 2.5;
+    this.cue({ type: "gift", actor: a.id, other: b.id, icon: "gift", x: (a.x + b.x) / 2, z: (a.z + b.z) / 2, interest: swap ? 0.9 : 0.8 });
+    if (close) a.pause = b.pause = this.time + 3.6;
+    const face = (p: Actor, q: Actor) => (close ? q.id : null) ?? xz(p);
+    this.act(a, { motion: "place", emotion: "happy", icon: "gift", mood: "talking", face: face(a, b), secs: 1.2, rank: 5 });
+    this.act(b, { motion: "idle", emotion: "surprised", face: face(b, a), secs: 1, rank: 5 });
+    this.act(b, { motion: swap ? "place" : "cheer", emotion: "love", icon: "heart", mood: "talking", face: face(b, a), delay: 1, secs: 1.5, rank: 5 });
+    this.act(a, { motion: swap ? "cheer" : "wave", emotion: "happy", icon: swap ? "heart" : null, mood: "talking", face: face(a, b), delay: 1.4, secs: 1.7, rank: 5 });
+    this.act(b, { motion: "wave", emotion: "happy", face: face(b, a), delay: 2.5, secs: 1.1, rank: 5 });
+  }
+
+  /** The one rare thing of the day: gasp, then hold it up for all to see. */
+  private holdUp(a: Actor) {
+    a.pause = this.time + 4;
+    this.cue({ type: "prize", actor: a.id, icon: "prize", x: a.x, z: a.z, interest: 1 });
+    this.act(a, { motion: "look", emotion: "surprised", icon: "exclaim", face: { x: a.x, z: a.z + 3 }, secs: 1.1, rank: 6 });
+    this.act(a, { motion: "cheer", emotion: "happy", icon: "prize", face: { x: a.x, z: a.z + 3 }, delay: 1.1, secs: 2.9, rank: 6 });
+    this.applaud(a, a);
+  }
+
+  /** Everyone near looks up and is glad, one after the other. */
+  private applaud(by: Actor, at: Pt) {
+    for (const b of this.actors.values()) {
+      if (b === by || this.sleeping(b) || dist(b, at) > 8) continue;
+      const n = hash(b.id + by.id + Math.floor(this.time)) % 10;
+      this.act(b, { motion: n < 6 ? "cheer" : "wave", emotion: "happy", icon: n < 3 ? "star" : n < 5 ? "heart" : null, face: xz(at), delay: 0.25 + n / 12, secs: 1.3, rank: 2 });
+    }
+  }
+  private cheerFor(a: Actor, at: Pt | null) {
+    this.cue({ type: "party", actor: a.id, icon: "party", x: a.x, z: a.z, interest: 0.4 });
+    this.act(a, { motion: "wave", emotion: "love", icon: "party", mood: "talking", face: this.party ? null : at, secs: 2.4, rank: 4 });
+  }
+
+  private startParty(until: number) {
+    if (this.party) return;
+    this.party = { from: this.time, until, next: this.time + 14, spots: new Map() };
+    for (const a of this.actors.values()) { a.fill = null; a.errand = null; a.prop = null; a.pause = 0; a.step = null; a.blocked = null; if (a.spot) a.spot.key = ""; }
+  }
+  private partyTime() {
+    const p = this.party as NonNullable<typeof this.party>;
+    if (this.time > p.until) {
+      this.party = null;
+      for (const a of this.actors.values()) { a.spot = null; a.nextFill = this.time + 6 + hash(a.id) % 20; }
+      return;
+    }
+    if (this.time < p.next) return;
+    p.next = this.time + 14;
+    this.cue({ type: "party", actor: null, object: this.world.centre, icon: "party", ...centre(this.world.places.square ?? [32, 20]), interest: 0.5 });
+  }
+  /** A wide arc round the middle, open to the south; everyone takes the place on their own side. */
+  private atParty(a: Actor) {
+    const p = this.party as NonNullable<typeof this.party>, sq = centre(this.world.places.square ?? [32, 20]);
+    a.goalLeft = 0;
+    if (!p.spots.size) {
+      const all = [...this.actors.values()], n = all.length;
+      let best: Spot[] = [];
+      for (const r of this.world.centre ? [3, 3.4, 3.8, 2.6] : [2.2, 1.8, 2.8, 3.4, 4]) {
+        const open = arc(sq, r, Math.min(n, Math.floor(r * 4.6 / 1.25)), 4.6).filter((s) => this.nav.free(s.x, s.z));
+        if (open.length > best.length) best = open;
+        if (best.length >= n) break;
+      }
+      if (best.length < n) for (const r of [4.3, 5.4, 6.6]) for (const s of arc(sq, r, 14, 4.6)) if (this.nav.free(s.x, s.z) && best.every((q) => dist(q, s) >= ROOM)) best.push(s);
+      const side = (q: Pt) => turn(Math.PI, toward(sq, q));
+      best = best.slice(0, Math.max(n, 1)).sort((x, y) => side(x) - side(y));
+      all.sort((x, y) => side(x) - side(y) || (x.id < y.id ? -1 : 1)).forEach((b, i) => { if (best[i]) p.spots.set(b.id, best[i]); });
+    }
+    const s = p.spots.get(a.id);
+    if (!s || a.spot?.key === "party") return;
+    a.spot = { ...s, key: "party", tile: "party" };
+    a.settled = null;
+    this.goTo(a, s);
+  }
+
+  /** While the shared build goes up, some neighbours leave their routine and lend a hand. */
+  private onCrew(a: Actor): boolean {
+    const w = this.world, site = w.centre ? w.objects.get(w.centre) : undefined;
+    if (w.act !== "opening" || !site || site.ready || w.raining || a.kind !== "resident") return this.offCrew(a);
+    this.crewIds ??= [...this.actors.values()].filter((b) => b.kind === "resident").sort((p, q) => hash(p.id) - hash(q.id)).slice(0, 4).map((b) => b.id);
+    const due = a.events.find((e) => this.handsOn(e));
+    if (!this.crewIds.includes(a.id) || (due && due.tick / TICK_HZ - a.t < 8)) return this.offCrew(a);
+    return true;
+  }
+  private offCrew(a: Actor): boolean {
+    if (a.errand) { a.errand = null; a.prop = null; if (a.spot) a.spot.key = ""; }
+    return false;
+  }
+  private crewWork(a: Actor) {
+    const i = (this.crewIds as string[]).indexOf(a.id), id = this.world.centre as string, at = this.where(id);
+    a.fill = null;
+    a.goalLeft = 0;
+    a.errand ??= { n: i, phase: i % 2 ? "fetch" : "work", until: Infinity };
+    const e = a.errand;
+    if (a.settled !== null && e.until === Infinity) e.until = this.time + (e.phase === "fetch" ? 1.5 : 6 + hash(a.id + e.n) % 4);
+    if (this.time > e.until) {
+      if (e.phase === "fetch") {
+        const open = this.world.objects.get(id)?.slots.filter((s) => !s.filled) ?? [];
+        a.prop = open[e.n % Math.max(1, open.length)]?.m ?? "wood";
+        e.phase = "work";
+      } else { a.prop = null; e.phase = "fetch"; }
+      e.n += 1;
+      e.until = Infinity;
+    }
+    const key = `crew${e.n}`;
+    if (a.spot?.key === key) return;
+    if (e.phase === "work") { this.choose(a, this.sides(at, a), key, "crew"); return; }
+    const out: Spot[] = [];                  // each to another edge of the square
+    for (let k = 0; k < 9; k++) {
+      const an = (i * 1.7 + e.n * 2.4 + k * 0.7) % (Math.PI * 2), p = { x: at.x + Math.sin(an) * 7.4, z: at.z + Math.cos(an) * 6.6 };
+      out.push({ ...p, face: toward(at, p), seat: false, entry: null });
+    }
+    this.choose(a, out, key, "crew");
   }
 
   private neighbour(a: Actor, within: number): Actor | null {
@@ -923,6 +1171,7 @@ export class VillageSim {
     const pts = a.route, held = a.pause > this.time;
     if (!pts || (held && a.v < 0.05)) {
       a.v = 0;
+      if (this.dance(a) === "spin") { a.h += 4.2 * h * a.side; return; }
       const d = turn(a.h, this.facing(a));
       a.h += clamp(d * 5, -4, 4) * h;
       return;
@@ -948,10 +1197,11 @@ export class VillageSim {
     let want = WALK;
     if (!a.spot) {
       const behind = left - a.goalLeft;
-      want = behind > 4 ? RUN : clamp(behind / LEAD, 0.7, HURRY);
+      want = behind > 4 ? RUN : clamp(behind / LEAD, 0.7, this.T - a.t > 2 ? 2.8 : HURRY);
     } else if (a.fill || !this.live) want = 1.15;
-    else if (this.T - a.t > 0.6 || left > 6) want = HURRY;
+    else if (this.T - a.t > 0.6 || left > 6 || a.errand || this.party) want = this.T - a.t > 2.5 && left > 3 ? 2.6 : HURRY;
     want = held ? 0 : Math.min(want, Math.sqrt(4 * left) + 0.03);
+    if (this.bridgeTaken(a, pts, all)) want = 0;
     let dir = toward(a, aim);
     if (left > 0.5) dir += this.dodge(a, all, dir);
     const d = turn(a.h, dir), spin = clamp(d * 9, -6.5, 6.5) * h;
@@ -975,16 +1225,27 @@ export class VillageSim {
     a.stuck = a.v < 0.25 && want > 0.3 ? a.stuck + h : Math.max(0, a.stuck - h);
   }
 
+  /** The footbridge is one body wide: wait at the bank while someone is on it. */
+  private bridgeTaken(a: Actor, pts: Pt[], all: Actor[]): boolean {
+    for (const t of this.world.bridge) {
+      const c = centre(t), on = (p: Pt, m: number) => Math.abs(p.x - c.x) < 0.5 + m && Math.abs(p.z - c.z) < 0.9 + m;
+      if (on(a, 0.1) || dist(a, c) > 3.2 || !pts.slice(a.leg - 1).some((p, i, rest) => i > 0 && (rest[i - 1].z - c.z) * (p.z - c.z) < 0)) continue;
+      if (all.some((b) => b !== a && (on(b, 0.35) || (b.route && b.v > 0.2 && dist(b, c) < 3.2 && b.id < a.id && (b.z - c.z) * (a.z - c.z) < 0
+        && b.route.slice(b.leg - 1).some((p) => (p.z - c.z) * (b.z - c.z) < 0))))) return dist(a, c) < 2.4;
+    }
+    return false;
+  }
+
   /** Lean aside for whoever is ahead: keep right for people coming, pass standing ones on the open side. */
   private dodge(a: Actor, all: Actor[], dir: number): number {
     let lean = 0;
     for (const b of all) {
       if (b === a) continue;
       const dx = b.x - a.x, dz = b.z - a.z, ahead = dx * Math.sin(dir) + dz * Math.cos(dir), side = dx * Math.cos(dir) - dz * Math.sin(dir);
-      if (ahead <= 0.05 || ahead > 1.6 || Math.abs(side) > 0.8) continue;
+      if (ahead <= 0.05 || ahead > 2.1 || Math.abs(side) > 1.05) continue;
       const coming = b.v > 0.2 && Math.cos(b.h - dir) < 0;
       const away = coming ? -1 : Math.abs(side) > 0.06 ? -Math.sign(side) : a.side;
-      lean += away * (1 - ahead / 1.6) * (1 - Math.abs(side) / 0.8) * 2;
+      lean += away * (1 - ahead / 2.1) * (1 - Math.abs(side) / 1.05) * 2.2;
     }
     return clamp(lean, -1.25, 1.25);
   }
@@ -1023,10 +1284,12 @@ export class VillageSim {
     else if (asleep) motion = "sleep";
     else if (!there) motion = "idle";
     else if (a.fill) motion = a.fill.motion;
+    else if (this.party) motion = this.dance(a) === "wave" ? "wave" : "cheer";
+    else if (a.errand) motion = a.errand.phase === "fetch" ? "pickup" : this.time - (a.settled ?? 0) < 1.3 && a.prop ? "place" : beat % 7 < 5 ? "hammer" : "look";
     else if (!this.live) motion = "sit";
     else if (idleWait) motion = "wait";
     else if (a.seated) motion = "sit";
-    else if (a.step && !a.step.habit && a.step.op !== "walk") motion = opMotion(a.step.op, f?.kind ?? null);
+    else if (a.step && (HANDS_ON.has(a.step.op) || !a.step.habit) && a.step.op !== "walk") motion = opMotion(f?.op ?? a.step.op, f?.kind ?? null);
     else {
       const ms = this.habit(a)?.motions ?? (a.thinking ? ["look"] : ["idle", "look", "idle"]);
       motion = ms[Math.floor(beat / 4.5) % ms.length] as Motion;
@@ -1034,10 +1297,16 @@ export class VillageSim {
     if (motion === "talk" && !act) motion = beat % 6 < 2.4 ? "talk" : "idle";       // a group takes turns
 
     if (act?.emotion) emotion = act.emotion;
+    else if (this.party) emotion = Math.floor(beat / 5) % 4 ? "happy" : "love";
+    else if (a.errand && !walking) emotion = "happy";
     else if (pat && (idleWait || beat % 16 < 6)) emotion = pat.emotion;
     else if (!asleep && (motion === "sit" || a.fill) && beat % 20 < 9) emotion = "happy";
     if (act) want = act.icon ? { icon: act.icon, mood: act.mood } : null;
     else if (asleep) want = { icon: "sleep", mood: "want" };
+    else if (this.party) {
+      const n = hash(`${a.id}${Math.floor(beat / 3)}`) % 9;
+      want = n < 4 ? { icon: PARTY_ICONS[n], mood: "talking" } : null;
+    } else if (a.errand) want = null;
     else if (a.blocked && pat && (idleWait || beat % 16 < 6)) want = { icon: pat.icon ?? reasonIcon(a.blocked.reason), mood: "waiting" };
     else if (this.live && a.step && HANDS_ON.has(a.step.op) && !a.fill) {
       const icon = this.aim(a.step.op, a.step.target, f);
@@ -1050,11 +1319,22 @@ export class VillageSim {
       else if (f && !a.seated) look = f.at;
       else look = this.neighbour(a, 2.6);
     }
-    return { id: a.id, kind: a.kind, x: a.x, z: a.z, heading: turn(0, a.h), speed: a.v, motion, emotion, want, asleep,
-      carry: asMaterial(a.carry[a.carry.length - 1]), lookAt: look ? { x: look.x, z: look.z } : null };
+    // Dancers rock from side to side with the beat of the hop.
+    return { id: a.id, kind: a.kind, x: a.x + Math.cos(a.rock) * a.sway, z: a.z - Math.sin(a.rock) * a.sway, heading: turn(0, a.h), speed: a.v, motion, emotion, want, asleep,
+      carry: asMaterial(a.prop ?? a.carry[a.carry.length - 1]), lookAt: look ? { x: look.x, z: look.z } : null };
+  }
+
+  /** The party's steps: all hop, then a wave runs round, then every other one twirls, and they swap. */
+  private dance(a: Actor): "hop" | "wave" | "spin" | null {
+    if (!this.party || a.settled === null) return null;
+    const t = this.time - this.party.from, i = [...this.party.spots.keys()].indexOf(a.id), part = Math.floor(t / 6) % 4;
+    if (part === 0) return "hop";
+    if (part === 1) return ((t * 0.55 - i / 9) % 1 + 1) % 1 < 0.45 ? "hop" : "wave";
+    return (i + part) % 2 ? "wave" : t % 6 < 4.5 ? "spin" : "hop";
   }
 
   private aim(op: string, target: string | null, f: Focus | null): Icon | null {
+    if ((op === "drop" || op === "give") && target && this.actors.has(target.toLowerCase())) return "gift";
     if (op === "plant") return "sprout";
     if (op === "harvest") return "carrot";
     if (op === "repair") return target?.endsWith("saw") ? "saw" : "hammer";
@@ -1074,16 +1354,29 @@ export class VillageSim {
       objects: [...w.objects.values()].map((o) => ({
         id: o.id, kind: o.kind ?? "unknown", ...this.where(o.id), rotation: at(o.id)?.rot ?? 0, ready: !!o.ready,
         slots: o.slots.map((s) => ({ m: asMaterial(s.m), filled: s.filled })), colour: o.decor?.colour ?? null,
-        cracked: !!o.cracked, broken: !!o.broken, growth: w.growth(o, tick), rackLoad: o.load })),
-      loose: [...w.loose.values()].flatMap((p) => { const m = asMaterial(p.m); return m ? [{ id: p.id, m, ...xz(this.piecePos(p)) }] : []; }),
+        centrepiece: !!o.centrepiece, theme: themeOf(o.name), design: designOf(o.name), words: wordsOf(o.name),
+        special: !!o.special, lit: w.lit.has(o.id), cracked: !!o.cracked, broken: !!o.broken, growth: w.growth(o, tick), rackLoad: o.load })),
+      loose: [...w.loose.values()].flatMap((p) => { const m = asMaterial(p.m); return m ? [{ id: p.id, m, ...xz(this.piecePos(p)), special: !!p.special, design: designOf(p.special) }] : []; }),
       sources: [...w.sources.values()].map((s) => ({ id: s.id, kind: s.kind ?? "unknown", ...centre([s.x, s.y]),
         fullness: clamp((s.amount ?? 1) / (SOURCE_MAX[s.kind ?? ""] ?? Math.max(1, s.amount ?? 1)), 0, 1) })),
       flags: this.flags.map(({ id, actor, x, z, state }) => ({ id, actor, x, z, state })),
       paths: w.paths.map((t) => centre(t)),
-      bridge: w.bridge.length > 0, raining: w.raining, wetness: this.wet, live: this.live, cues,
+      bridge: w.bridge.length > 0, raining: w.raining, wetness: this.wet, act: this.live || this.party ? w.act : null, live: this.live, cues,
     };
   }
 }
 
+/** `n` places on an arc behind `c`, all looking at a point just in front of it: faces show, and the front stays open. */
+function arc(c: Pt, r: number, n: number, span = 4.2): Spot[] {
+  const wide = Math.min(span, (n - 1) * 1.7 / r);
+  return Array.from({ length: n }, (_, i) => {
+    const an = Math.PI + (n > 1 ? (i / (n - 1) - 0.5) * wide : 0), k = r + (i % 2 ? 0.12 : -0.08);
+    const p = { x: c.x + Math.sin(an) * k, z: c.z + Math.cos(an) * k };
+    return { ...p, face: toward(p, { x: c.x, z: c.z + (r < 2 ? 0.8 : 0.3) }), seat: false, entry: null };
+  }).sort((p, q) => p.z - q.z);
+}
+
+const PARTY_ICONS: Icon[] = ["party", "note", "heart", "star"];
+const ON_SITE = new Set(["project_started", "piece_placed", "object_first_ready", "object_moved", "object_dismantled"]);
 const xz = (p: Pt): Pt => ({ x: p.x, z: p.z });
 const KINDLY = new Set(["project_started", "object_first_ready", "object_moved", "object_dismantled"]);

@@ -5,16 +5,26 @@ import type { PerspectiveCamera, Vector3 } from "three";
 import type { ActorView, Cue, SceneModel } from "../types";
 import { clamp, hash, hashString } from "./util";
 
-const SINES = 14, TRIS = 8, NOISES = 8, VOICES = 5;
+const SINES = 26, TRIS = 10, NOISES = 12, VOICES = 6;
+/** Fade before a sounding instrument is reused, so it never snaps to silence. */
+const RELEASE = 0.012;
 
-interface Tone { osc: OscillatorNode; gain: GainNode; pan: StereoPannerNode }
-interface Hiss { filter: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode }
-interface Voice { osc: OscillatorNode; f1: BiquadFilterNode; f2: BiquadFilterNode; gain: GainNode; pan: StereoPannerNode }
+interface Slot { free: number; gain: GainNode; pan: StereoPannerNode }
+interface Tone extends Slot { osc: OscillatorNode }
+interface Hiss extends Slot { filter: BiquadFilterNode }
+interface Voice extends Slot { osc: OscillatorNode; f1: BiquadFilterNode; f2: BiquadFilterNode }
 
 // Vowels as pairs of formants: ah, ee, oh, eh, oo.
 const VOWELS = [[800, 1250], [330, 2300], [520, 900], [580, 1850], [340, 800]] as const;
 /** Semitones for each speaker in turn, far enough apart to tell by ear. */
 const PITCH = [5, -2, 11, 1, 15, 8, -5, 18] as const;
+/** The finale's tune, in eighths: steps of SCALE, -1 is a rest. Two eight-beat phrases, then a lift. */
+const TUNE: readonly number[] = [
+  3, -1, 4, 3, 2, -1, 0, -1, 1, -1, 2, 1, 0, -1, -1, -1, 3, -1, 4, 3, 5, -1, 4, -1, 3, 2, 1, -1, 2, -1, -1, -1,
+  5, -1, 6, 5, 4, -1, 3, -1, 4, -1, 5, 4, 3, -1, 2, -1, 1, 2, 3, -1, 4, 3, 1, -1, 0, -1, -1, 0, 5, -1, -1, -1,
+];
+const BASS = [130.81, 98, 110, 87.31, 130.81, 87.31, 98, 130.81] as const;
+const BEAT = 0.2273;
 /** C major pentatonic, so anything that overlaps still agrees. */
 const SCALE = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66, 1318.51, 1567.98] as const;
 
@@ -27,7 +37,11 @@ export class Sound {
   private readonly voices: Voice[] = [];
   private rain: GainNode | null = null;
   private water: GainNode | null = null;
-  private si = 0; private ti = 0; private hi = 0; private vi = 0;
+  private chime = 0;
+  private readonly talked = [-9, -9];
+  private songStart = -1e6;
+  private songStep = 0;
+  private napping = 0;
   private readonly speakers: string[] = [];
   private on = false;
   private volume = 0.8;
@@ -44,15 +58,27 @@ export class Sound {
 
   /** Browsers only allow this from a click or a key press. */
   async enable(): Promise<void> {
-    if (!this.ctx) this.attach(new AudioContext({ latencyHint: "interactive" }));
+    if (!this.ctx) {
+      this.attach(new AudioContext({ latencyHint: "interactive" }));
+      this.master!.gain.value = 0;
+      document.addEventListener("visibilitychange", this.hush);
+    }
     this.on = true;
+    clearTimeout(this.napping);
     if (this.ctx instanceof AudioContext) await this.ctx.resume();
-    this.master!.gain.setTargetAtTime(this.volume, this.ctx!.currentTime, 0.15);
+    if (this.on) this.master!.gain.setTargetAtTime(this.volume, this.ctx!.currentTime, 0.25);
   }
   disable() {
     this.on = false;
     if (this.ctx && this.master) this.master.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
+    clearTimeout(this.napping);
+    this.napping = window.setTimeout(this.hush, 600);
   }
+  /** Rests the audio thread while switched off or while the tab is hidden. */
+  private readonly hush = () => {
+    if (!(this.ctx instanceof AudioContext)) return;
+    if (this.on && !document.hidden) void this.ctx.resume(); else void this.ctx.suspend();
+  };
   setVolume(v: number) {
     this.volume = clamp(v, 0, 1);
     if (this.on && this.ctx && this.master) this.master.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.05);
@@ -99,13 +125,13 @@ export class Sound {
       const osc = ctx.createOscillator(), o = out();
       osc.type = i < SINES ? "sine" : "triangle";
       osc.connect(o.gain); osc.start();
-      (i < SINES ? this.sines : this.tris).push({ osc, ...o });
+      (i < SINES ? this.sines : this.tris).push({ osc, free: 0, ...o });
     }
     for (let i = 0; i < NOISES; i++) {
       const filter = ctx.createBiquadFilter(), o = out();
       filter.type = "bandpass";
       loop(i * 0.31).connect(filter).connect(o.gain);
-      this.hisses.push({ filter, ...o });
+      this.hisses.push({ filter, free: 0, ...o });
     }
     for (let i = 0; i < VOICES; i++) {
       const osc = ctx.createOscillator(), f1 = ctx.createBiquadFilter(), f2 = ctx.createBiquadFilter(), body = ctx.createGain(), o = out();
@@ -114,7 +140,7 @@ export class Sound {
       body.gain.value = 0.1;
       osc.connect(f1).connect(o.gain); osc.connect(f2).connect(o.gain); osc.connect(body).connect(o.gain);
       osc.start();
-      this.voices.push({ osc, f1, f2, ...o });
+      this.voices.push({ osc, f1, f2, free: 0, ...o });
     }
     const bed = (type: BiquadFilterType, f: number, q: number, offset: number) => {
       const filter = ctx.createBiquadFilter(), g = ctx.createGain();
@@ -144,35 +170,43 @@ export class Sound {
     this.pan = clamp((m ? dx * m[0] + dz * m[2] : dx) / Math.max(d, 1), -1, 1) * 0.7;
   }
 
-  private envelope(p: AudioParam, t: number, attack: number, dur: number, peak: number, hold = 0) {
-    p.cancelScheduledValues(t);
-    p.setTargetAtTime(0, t, 0.002);
-    p.setValueAtTime(0.0001, t + 0.006);
-    p.linearRampToValueAtTime(peak * this.near, t + 0.006 + attack);
-    if (hold > 0) p.setValueAtTime(peak * this.near, t + 0.006 + attack + hold);
-    p.exponentialRampToValueAtTime(0.0001, t + 0.006 + attack + hold + dur);
-    p.setValueAtTime(0, t + 0.012 + attack + hold + dur);
+  /** The first idle instrument, or the one that finishes soonest. */
+  private take<T extends Slot>(pool: T[], start: number): T {
+    let best = pool[0];
+    for (let i = 0; i < pool.length; i++) {
+      if (pool[i].free <= start) return pool[i];
+      if (pool[i].free < best.free) best = pool[i];
+    }
+    return best;
+  }
+  /** Shapes one sound; returns when it really begins, after any release. */
+  private envelope(o: Slot, t: number, attack: number, dur: number, peak: number, hold = 0): number {
+    const p = o.gain.gain, on = t + RELEASE;
+    p.cancelAndHoldAtTime(t);
+    p.linearRampToValueAtTime(0, on);
+    p.linearRampToValueAtTime(peak * this.near, on + attack);
+    if (hold > 0) p.setValueAtTime(peak * this.near, on + attack + hold);
+    p.exponentialRampToValueAtTime(0.0002, on + attack + hold + dur);
+    p.linearRampToValueAtTime(0, on + attack + hold + dur + 0.008);
+    o.pan.pan.setValueAtTime(this.pan, on);
+    o.free = on + attack + hold + dur + 0.01;
+    return on;
+  }
+  private glide(f: AudioParam, on: number, from: number, to: number, dur: number) {
+    f.cancelScheduledValues(on);
+    f.setValueAtTime(from, on);
+    if (to !== from) f.exponentialRampToValueAtTime(to, on + dur);
   }
   private tone(tri: boolean, delay: number, from: number, to: number, dur: number, peak: number, attack = 0.004) {
-    const o = tri ? this.tris[this.ti++ % TRIS] : this.sines[this.si++ % SINES];
-    const t = this.ctx!.currentTime + delay;
-    this.envelope(o.gain.gain, t, attack, dur, peak);
-    const f = o.osc.frequency;
-    f.cancelScheduledValues(t);
-    f.setValueAtTime(from, t + 0.005);
-    if (to !== from) f.exponentialRampToValueAtTime(to, t + 0.005 + dur * 0.8);
-    o.pan.pan.setValueAtTime(this.pan, t);
+    const t = this.ctx!.currentTime + delay, o = this.take(tri ? this.tris : this.sines, t);
+    this.glide(o.osc.frequency, this.envelope(o, t, attack, dur, peak), from, to, dur * 0.8);
   }
-  private hiss(delay: number, from: number, to: number, q: number, dur: number, peak: number, attack = 0.003) {
-    const o = this.hisses[this.hi++ % NOISES], t = this.ctx!.currentTime + delay;
+  private hiss(delay: number, from: number, to: number, q: number, dur: number, peak: number, attack = 0.004) {
+    const t = this.ctx!.currentTime + delay, o = this.take(this.hisses, t);
     // A narrow band of noise is quiet; bring it level with the tones.
-    this.envelope(o.gain.gain, t, attack, dur, peak * 3);
-    const f = o.filter.frequency;
-    f.cancelScheduledValues(t);
-    f.setValueAtTime(from, t + 0.005);
-    if (to !== from) f.exponentialRampToValueAtTime(to, t + 0.005 + dur);
-    o.filter.Q.setValueAtTime(q, t);
-    o.pan.pan.setValueAtTime(this.pan, t);
+    const on = this.envelope(o, t, attack, dur, peak * 3);
+    this.glide(o.filter.frequency, on, from, to, dur);
+    o.filter.Q.setValueAtTime(q, on);
   }
   /** Marimba: a round note with a short woody overtone. */
   private mallet(delay: number, f: number, peak: number, dur = 0.55) {
@@ -188,24 +222,25 @@ export class Sound {
   syllable(actor: string, x: number, z: number, beat: number) {
     if (!this.on || !this.ctx) return;
     this.place(x, z);
+    // At a party everyone talks; let two be heard at a time, and only nearby.
+    const clock = this.ctx.currentTime, seat = this.talked[0] <= this.talked[1] ? 0 : 1;
+    if (this.near < 0.3 || clock - this.talked[seat] < 0.42) return;
+    this.talked[seat] = clock;
     const id = (hashString(actor) % 997) / 997;
     let who = this.speakers.indexOf(actor);
     if (who < 0) who = this.speakers.push(actor) - 1;
     const base = 196 * Math.pow(2, PITCH[who % PITCH.length] / 12);
     const count = 1 + ((hash(beat, id, 1) * 3) | 0);
     for (let i = 0; i < count; i++) {
-      const v = this.voices[this.vi++ % VOICES], t = this.ctx.currentTime + i * 0.125;
+      const t = clock + i * 0.125, v = this.take(this.voices, t);
       const r = hash(beat, id, i + 2), vowel = VOWELS[(hash(beat, i, id) * VOWELS.length) | 0];
       // The last syllable of a phrase goes up now and then, like a question.
       const f = base * (0.88 + r * 0.32), end = f * (i === count - 1 && r > 0.6 ? 1.28 : 0.9);
       const shift = 0.9 + id * 0.35;
-      this.envelope(v.gain.gain, t, 0.02, 0.06, 0.5, 0.045);
-      v.osc.frequency.cancelScheduledValues(t);
-      v.osc.frequency.setValueAtTime(f, t + 0.005);
-      v.osc.frequency.exponentialRampToValueAtTime(end, t + 0.13);
+      const on = this.envelope(v, t, 0.02, 0.05, 0.4, 0.035);
+      this.glide(v.osc.frequency, on, f, end, 0.12);
       v.f1.frequency.setTargetAtTime(vowel[0] * shift, t, 0.012);
       v.f2.frequency.setTargetAtTime(vowel[1] * shift, t, 0.012);
-      v.pan.pan.setValueAtTime(this.pan, t);
       if (r > 0.45) this.hiss(i * 0.125, 2600, 2100, 1.2, 0.02, 0.035);
     }
   }
@@ -214,8 +249,8 @@ export class Sound {
     if (!this.on || !this.ctx) return;
     this.place(a.x, a.z);
     const run = a.motion === "run" ? 1.4 : 1;
-    this.hiss(0, left ? 420 : 500, 230, 1.1, 0.08, 0.34 * run);
-    this.hiss(0.012, left ? 2300 : 2700, 1700, 0.8, 0.04, (0.05 + 0.08 * wet) * run);
+    this.hiss(0, left ? 420 : 500, 230, 1.1, 0.08, 0.1 * run);
+    this.hiss(0.012, left ? 2300 : 2700, 1700, 0.8, 0.04, (0.016 + 0.03 * wet) * run);
   }
 
   cue(c: Cue) {
@@ -241,11 +276,20 @@ export class Sound {
       case "guess_right": this.bell(0, s(2), 0.13); this.bell(0.1, s(3), 0.13); this.bell(0.2, s(5), 0.16); break;
       case "guess_wrong": this.tone(true, 0, 392, 370, 0.2, 0.13, 0.02); this.tone(true, 0.24, 330, 233, 0.45, 0.13, 0.02); this.hiss(0.62, 500, 220, 0.8, 0.12, 0.16); break;
       case "idea": this.bell(0, s(5), 0.14); this.bell(0.09, s(8), 0.15); break;
-      case "tool_broken": this.hiss(0, 2400, 900, 1.5, 0.07, 0.4); this.tone(true, 0, 300, 110, 0.18, 0.22); break;
+      case "tool_broken": this.hiss(0, 2400, 900, 1.5, 0.07, 0.17); this.tone(true, 0, 300, 110, 0.18, 0.22); break;
       case "repaired": this.thunk(); this.bell(0.2, s(6), 0.12); break;
       case "wish": for (let i = 0; i < 5; i++) this.bell(i * 0.13, s(i + 3), 0.06); break;
       case "wish_granted": for (let i = 0; i < 7; i++) this.bell(i * 0.06, s(i + 2), 0.09); this.bell(0.5, s(5) * 2, 0.12); break;
-      case "rain_soon": this.hiss(0, 400, 900, 0.7, 1.3, 0.14, 0.5); break;
+      case "gift":
+        this.tone(false, 0, 320, 900, 0.5, 0.09, 0.05); this.hiss(0, 700, 2600, 0.8, 0.5, 0.04, 0.15);
+        for (let i = 0; i < 4; i++) this.mallet(0.9 + i * 0.08, s(i + 2), 0.17);
+        this.bell(1.24, s(7), 0.09); break;
+      case "prize": for (let i = 0; i < 8; i++) this.bell(i * 0.32, s([0, 3, 5, 7, 4, 6, 8, 5][i]), 0.07); break;
+      case "act":
+        this.hiss(0, 350, 1300, 0.6, 1.5, 0.05, 0.7);
+        for (let i = 0; i < 5; i++) this.mallet(0.5 + i * 0.12, s([0, 2, 3, 5, 7][i]) / 2, 0.15, 0.9); break;
+      case "party": this.sting(); this.songStart = c.at + 1.6; this.songStep = 0; break;
+      case "rain_soon": this.hiss(0, 400, 900, 0.7, 1.3, 0.06, 0.5); break;
       case "moment": this.bell(0, s(3), 0.07); this.bell(0.2, s(7), 0.07); break;
       case "open": this.mallet(0, s(0), 0.16); this.mallet(0.16, s(2), 0.16); this.mallet(0.32, s(3), 0.16); this.mallet(0.48, s(5), 0.18); break;
       case "close": this.mallet(0, s(5), 0.14); this.mallet(0.2, s(3), 0.14); this.mallet(0.4, s(2), 0.14); this.mallet(0.62, s(0), 0.16, 1); break;
@@ -253,12 +297,12 @@ export class Sound {
     }
   }
 
-  private huff(delay = 0) { this.hiss(delay, 1500, 750, 0.8, 0.15, 0.24, 0.025); }
+  private huff(delay = 0) { this.hiss(delay, 1500, 750, 0.8, 0.15, 0.11, 0.025); }
   private thunk() {
     this.tone(false, 0, 210, 88, 0.13, 0.6);
     this.tone(true, 0, 640, 560, 0.05, 0.2);
-    this.hiss(0, 1700, 700, 0.9, 0.035, 0.36);
-    this.bell(0.07, SCALE[5 + ((this.ti * 2) % 4)], 0.05);
+    this.hiss(0, 1700, 700, 0.9, 0.035, 0.14);
+    this.bell(0.07, SCALE[5 + (this.chime = (this.chime + 1) % 4)], 0.05);
   }
   /** Four bars' worth of joy in under two seconds. */
   private sting() {
@@ -287,12 +331,13 @@ export class Sound {
       this.place(this.waterAt[i].x, this.waterAt[i].z);
       if (this.near > level) level = this.near;
     }
-    this.water!.gain.setTargetAtTime(level * level * 0.09, t, 0.5);
+    this.water!.gain.setTargetAtTime(level * level * 0.24, t, 0.5);
+    this.song(m.time);
     // Birds pick their moments from the clock, and shelter from the rain.
     const slot = Math.floor(m.time / 1.7);
     if (slot !== this.birdSlot) {
       this.birdSlot = slot;
-      if (m.live && rain < 0.05 && hash(slot, 1) < 0.42) this.bird(slot);
+      if (m.live && rain < 0.05 && (m.time < this.songStart - 2 || m.time > this.songStart + 19) && hash(slot, 1) < 0.42) this.bird(slot);
     }
     const drip = Math.floor(m.time * 5);
     if (drip !== this.dripSlot) {
@@ -304,17 +349,47 @@ export class Sound {
       }
     }
   }
+  /** The finale's dance, one eighth at a time, thinning out at the end. */
+  private song(time: number) {
+    const k = Math.floor((time - this.songStart) / BEAT);
+    if (k < this.songStep || k > 80) return;
+    // After a stall, pick the tune up where it is now instead of replaying it.
+    this.songStep = k + 1;
+    this.near = 1;
+    const note = TUNE[k % TUNE.length], bar = (k >> 3) % BASS.length, bass = BASS[bar], in8 = k % 8;
+    this.pan = -0.15;
+    if (k < 78 && note >= 0) this.mallet(0, SCALE[note], 0.15);
+    this.pan = 0.2;
+    if (k < 78 && in8 % 4 === 2) { this.tone(true, 0, bass * 2, bass * 2, 0.13, 0.06, 0.006); this.tone(true, 0, bass * 3, bass * 3, 0.13, 0.05, 0.006); }
+    this.pan = 0;
+    if (in8 === 0 || in8 === 5) this.tone(true, 0, bass, bass, 0.32, 0.17, 0.008);
+    if (k < 78 && k % 2 === 1) this.hiss(0, 6200, 6800, 0.9, 0.03, 0.016);
+    if (k === 80) { this.mallet(0, SCALE[0], 0.2, 1.2); this.mallet(0, SCALE[3], 0.17, 1.2); this.mallet(0, SCALE[5], 0.2, 1.4); }
+  }
+  /** A rocket: a soft climb, a round thump, then crackle. `delay` is until it opens. */
+  rocket(x: number, z: number, delay: number, seed: number) {
+    if (!this.on || !this.ctx) return;
+    this.place(x, z);
+    this.near = Math.max(this.near, 0.45);
+    const h = hash(seed, 21);
+    this.tone(false, 0, 500 + h * 200, 1300 + h * 500, delay * 0.8, 0.018, 0.1);
+    this.tone(false, delay, 125 + h * 30, 48, 0.3, 0.26);
+    this.hiss(delay, 900, 260, 0.6, 0.32, 0.1);
+    for (let i = 0; i < 5; i++) this.hiss(delay + 0.55 + i * 0.07 + hash(seed, i, 22) * 0.05, 3800 + i * 500, 3000, 1.4, 0.022, 0.035);
+  }
   private bird(slot: number) {
     this.near = 1;
     this.pan = hash(slot, 5) * 1.6 - 0.8;
     const base = 2300 + hash(slot, 6) * 1700, n = 2 + ((hash(slot, 7) * 4) | 0), up = hash(slot, 8) > 0.5;
     for (let i = 0; i < n; i++) {
       const f = base * (1 + 0.12 * (hash(slot, i, 9) - 0.5));
-      this.tone(false, i * 0.13, f, f * (up ? 1.3 : 0.78), 0.085, 0.03, 0.015);
+      this.tone(false, i * 0.13, f, f * (up ? 1.3 : 0.78), 0.085, 0.085, 0.015);
     }
   }
 
   dispose() {
+    clearTimeout(this.napping);
+    document.removeEventListener("visibilitychange", this.hush);
     if (this.ctx instanceof AudioContext) void this.ctx.close();
     this.on = false;
     this.ctx = null;

@@ -22,7 +22,7 @@ function veil(root: T.Group, mode: 'rain' | 'dust' | 'shaft', n: number) {
       attribute vec3 origin;
       varying vec2 v;
       varying float strength;
-      uniform float clock,rain,day;
+      uniform float clock,rain,day,fete,focalLength;
       void main(){
         vec3 p=origin;
         float i=float(gl_InstanceID);
@@ -43,11 +43,13 @@ function veil(root: T.Group, mode: 'rain' | 'dust' | 'shaft', n: number) {
           strength=(.12+.04*sin(phase+t*.46))*day*(1.-rain);
         `: `
           p+=vec3(.68*sin(t*.51+phase),.32*sin(.88*t+i),.56*cos(.49*t+phase));
+          float rise=fract(.28*p.y+.086*t);
+          p.y=mix(p.y, .084+4.2*rise,fete);
           float pulse=.5+.5*sin(phase+2.2*t);
           size=(.58+.54*pulse)*mix(.41,.037,day);
           vec4 mv=viewMatrix*vec4(p,1.);
           mv.xy+=position.xy*size;
-          strength=(.18+pulse)*smoothstep(.6,2.7,-mv.z)*(1.-smoothstep(9.,24.,-mv.z))*(1.-rain);
+          strength=mix(1.,(.3+.7*smoothstep(focalLength*.78,focalLength,-mv.z))*smoothstep(.01,.18,rise)*(1.-smoothstep(.68,1.,rise)),fete)*(.18+pulse)*smoothstep(.6,2.7,-mv.z)*(1.-smoothstep(9.,24.,-mv.z))*(1.-rain);
         `}
         gl_Position=projectionMatrix*mv;
       }`,
@@ -74,6 +76,40 @@ function veil(root: T.Group, mode: 'rain' | 'dust' | 'shaft', n: number) {
   mesh.frustumCulled = false
   root.add(mesh)
   return { mesh, dispose() { geo.dispose(); plane.dispose(); mat.dispose() } }
+}
+
+function balloon(b: Studio, t: number) {
+  const a = t * .028
+  b.push(5 + 27 * sin(a), 10.47 + .83 * sin(t * .29), -23 + 3 * cos(a), .21 * sin(a * 3), 1.84, .051 * sin(t * .67))
+  for (let j = 0; j < 12; j++) {
+    b.push(0, 0, 0, PI * j / 6)
+    b.piece('stripe', j % 2 ? c.milk : j % 4 ? c.scarlet : c.peach, 0, 0, 0, 1)
+    b.piece('bud', c.honey, 0, -.39, .817, .057)
+    b.link(c.straw, 0, -.39, .817, .246, -.52, .713, .017)
+    b.link(c.straw, .246, -.52, .713, .409, -.39, .708, .017)
+    if (j % 3 === 0) b.link(c.bark, 0, -1.19, .267, 0, -1.873, .239, .017)
+    b.pop()
+  }
+  b.piece('pole', c.turquoise, 0, -1.226, 0, .307, .134, .307)
+  b.piece('pole', c.tan, 0, -1.986, 0, .264, .342, .264)
+  b.piece('pole', c.wood, 0, -1.84, 0, .291, .075, .291)
+  b.piece('bud', c.flame, 0, -1.326, -.087, .064, .096, .064, 'glow')
+  bluebird(b, t, 0, -1.801, .187, .404)
+  b.pop()
+}
+
+function sailboat(b: Studio, t: number) {
+  const x = 18.93 + .58 * sin(.41 * t), z = -4.5 + .88 * cos(.41 * t)
+  b.push(x, waterY + .041 + .028 * sin(PI * t), z, -.33 + .54 * sin(t * .41), 1, .067 * sin(t * 2.094))
+  b.piece('ball', c.scarlet, 0, -.037, 0, .731, .205, .332)
+  b.piece('ball', c.milk, 0, .061, 0, .71, .177, .327)
+  b.piece('ball', c.oak, 0, .132, 0, .625, .124, .274)
+  b.piece('pole', c.wood, 0, .771, 0, .026, 1.22, .026)
+  b.piece('sail', c.linen, .036, .327, 0, .57, .959, 1, 'sail')
+  b.piece('sail', c.turquoise, -.038, .329, 0, .509, .765, 1, 'sail', 0, PI)
+  b.piece('banner', c.scarlet, 0, 1.332, 0, .32, .152, .33, 'silk')
+  b.pop()
+  b.piece('ripple', c.foam, x, waterY + .012, z, .866, .477, .079, 'splash', 0, -.33 + .54 * sin(t * .41), PI / 2)
 }
 
 function duck(b: Studio, t: number, x: number, z: number, s: number, a: number) {
@@ -129,9 +165,11 @@ const flocks = [[-11.25, 11.32], [-7.21, 10.41], [-10.57, 7.11], [-3.64, 2.78], 
 [-1.78, -1.12], [7.62, 8.83], [10.79, -3.01], [16.32, -6.81], [-21.49, -4.81], [-19.48, -5.24],
 [-22.67, -2.75], [-13, -11.8], [-1.48, -14.67], [9.83, -.54], [4.64, 5.11]]
 export function life(root: T.Group, b: Studio, g: Land, smoke: T.Vector3[]) {
-  const rain = veil(root, 'rain', 5200), dust = veil(root, 'dust', 2450), shafts = veil(root, 'shaft', 23)
+  const rain = veil(root, 'rain', 5200), dust = veil(root, 'dust', 3470), shafts = veil(root, 'shaft', 23)
   function update(m: SceneModel) {
     const t = m.time
+    balloon(b, t)
+    sailboat(b, t)
     rain.mesh.visible = m.raining
     dust.mesh.visible = !m.raining
     shafts.mesh.visible = !m.raining && air.day.value > .04

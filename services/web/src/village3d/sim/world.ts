@@ -1,6 +1,6 @@
 // The things in the village: the newest snapshot plus every event since it.
 import { asMaterial } from "./acting.ts";
-import { type RawEvent, type RawObject, type RawSource, type RawWorld, type Tile } from "./data.ts";
+import { type RawEvent, type RawFrame, type RawObject, type RawSource, type RawWorld, type Tile } from "./data.ts";
 import { LANDMARKS } from "./nav.ts";
 
 const RIPE_TICKS = 8 * 60 * 4;
@@ -10,7 +10,9 @@ export const SOURCE_MAX: Record<string, number> = { tree: 3, reed_patch: 4, ston
 
 export interface Thing extends RawObject {
   slots: { m: string | null; filled: boolean }[]; planted: number | null; ripe: number; load: number }
-export interface Piece { id: string; m: string; x: number; y: number }
+export interface Piece { id: string; m: string; x: number; y: number; special: string | null }
+export type DayAct = "opening" | "middle" | "finale";
+const asAct = (v: unknown): DayAct | null => (v === "opening" || v === "middle" || v === "finale" ? v : null);
 /** Where the actor stood and what it was doing, for events that don't say. */
 export interface Ctx { tile: Tile | null; op: string | null; target: string | null; carry: string[] }
 
@@ -26,6 +28,11 @@ export class World {
   bridge: number[][] = [];
   raining = false;
   wetness = 0;
+  /** The show: the day's act, the shared build, rare finds by piece id, and what is lit for the party. */
+  act: DayAct | null = null;
+  centre: string | null = null;
+  finds = new Map<string, string>();
+  lit = new Set<string>();
   baseTick = -Infinity;
   /** The events left something unknown (where a new project stands): fetch /state again. */
   stale = false;
@@ -35,7 +42,10 @@ export class World {
     this.baseTick = tick;
     this.stale = false;
     this.setObjects(raw.objects ?? []);
-    this.loose = new Map((raw.loose ?? []).map((p) => [p.id, { id: p.id, m: p.m ?? "wood", x: p.x, y: p.y }]));
+    this.setLoose(raw.loose ?? []);
+    if (raw.show !== undefined) this.act = asAct(raw.show?.act);
+    this.centre = raw.show?.centrepiece ?? this.newestCentre();
+    if (raw.show?.celebrating) this.light(this.centre ? [this.centre] : []);
     if (raw.sources) this.sources = new Map(raw.sources.map((s) => [s.id, { ...s }]));
     this.projects = new Map((raw.projects ?? []).filter((p) => p.object_id).map((p) => [p.id, p.object_id as string]));
     if (raw.places && Object.keys(raw.places).length) this.places = raw.places;
@@ -52,6 +62,30 @@ export class World {
     this.noteBridges();
   }
 
+  setLoose(rows: NonNullable<RawWorld["loose"]>) {
+    for (const p of rows) if (p.special) this.finds.set(p.id, p.special);
+    this.loose = new Map(rows.map((p) => [p.id, { id: p.id, m: p.m ?? "wood", x: p.x, y: p.y, special: this.finds.get(p.id) ?? null }]));
+  }
+
+  /** A replay frame: how things stood at that moment. */
+  setFrame(f: RawFrame) {
+    if (f.objects) this.setObjects(f.objects);
+    if (f.loose) this.setLoose(f.loose);
+    if (f.paths) this.paths = f.paths.map((t) => [...t]);
+    if (f.weather) this.raining = !!f.weather.raining;
+    const left = Array.isArray(f.sources) ? f.sources.map((s) => [s.id, s.amount] as const) : Object.entries(f.sources ?? {});
+    for (const [id, n] of left) { const s = this.sources.get(id); if (s && typeof n === "number") s.amount = n; }
+  }
+
+  private newestCentre(): string | null {
+    const n = (o: Thing) => (o.ready ? 0 : 1e6) + Number(/\d+$/.exec(o.id)?.[0] ?? 0);
+    const best = [...this.objects.values()].filter((o) => o.centrepiece).sort((p, q) => n(q) - n(p))[0] as Thing | undefined;
+    return best?.id ?? null;
+  }
+  private light(ids: string[]) {
+    for (const id of ids) if (this.objects.get(id)?.ready) this.lit.add(id);
+  }
+
   private thing(o: RawObject): Thing {
     const old = this.objects.get(o.id);
     const slots = o.slots?.map((s) => ({ m: s.m ?? null, filled: !!s.filled }))
@@ -59,7 +93,7 @@ export class World {
     // A field that is missing (not null) means an older server: keep what the events taught us.
     const crop = o.crop === undefined ? (old ? { planted: old.planted, ripe: old.ripe } : { planted: null, ripe: 0 })
       : o.crop ? { planted: o.crop.planted_at ?? o.crop.ripe_at - RIPE_TICKS, ripe: o.crop.ripe_at } : { planted: null, ripe: 0 };
-    return { ...o, slots, ...crop, load: o.rack === undefined ? old?.load ?? 0 : o.rack?.load ?? 0,
+    return { ...o, name: o.name ?? old?.name, centrepiece: o.centrepiece ?? old?.centrepiece ?? false, special: o.special ?? old?.special ?? null, slots, ...crop, load: o.rack === undefined ? old?.load ?? 0 : o.rack?.load ?? 0,
       cracked: o.cracked ?? old?.cracked ?? false, broken: o.broken ?? old?.broken ?? false };
   }
 
@@ -104,7 +138,7 @@ export class World {
   }
 
   private spill(id: string, m: string | null, x: number, y: number) {
-    this.loose.set(id, { id, m: m ?? "wood", x, y });
+    this.loose.set(id, { id, m: m ?? "wood", x, y, special: this.finds.get(id) ?? null });
   }
 
   private change(e: RawEvent, ctx: Ctx) {
@@ -129,16 +163,24 @@ export class World {
         if (!o) { this.stale = true; break; }
         const i = typeof d.slot === "number" ? d.slot : o.slots.findIndex((s) => !s.filled && (!s.m || s.m === d.material));
         while (i >= o.slots.length && i < 24) o.slots.push({ m: null, filled: false });
+        const find = this.finds.get(e.subjects?.[1] ?? "");
+        if (find) o.special = find;
         if (o.slots[i]) o.slots[i] = { m: asMaterial(d.material) ?? o.slots[i].m, filled: true };
         break;
       }
       case "project_started": {
         const id = typeof d.object === "string" ? d.object : null;
-        if (!id || this.objects.has(id)) break;
-        const kind = KIND_OF[String(d.function)] ?? "unknown";
+        if (!id) break;
+        if (!e.actor) this.centre = id;           // nobody's own: the whole village builds it
+        if (this.objects.has(id)) break;
+        const kind = typeof d.kind === "string" ? d.kind : KIND_OF[String(d.function)] ?? "unknown", ms = list(d.slots);
+        const said = /^(?:\w+ plans: |The village begins )(.+)$/.exec(e.public_text ?? "")?.[1];
         if (typeof d.project === "string") this.projects.set(d.project, id);
-        this.stale = true;               // its place and materials are not in the event
-        if (ctx.tile) this.objects.set(id, this.thing({ id, kind, x: ctx.tile[0], y: ctx.tile[1], ready: false, filled: 0, size: Number(d.size) || 2 }));
+        const base = { id, kind, name: said, centrepiece: !e.actor, ready: false, filled: 0, size: ms.length || Number(d.size) || 2,
+          ...(ms.length ? { slots: ms.map((m) => ({ m, filled: false })) } : {}) };
+        if (typeof d.x === "number" && typeof d.y === "number") { this.objects.set(id, this.thing({ ...base, x: d.x, y: d.y })); break; }
+        this.stale = true;               // an older server: its place is not in the event
+        if (ctx.tile) this.objects.set(id, this.thing({ ...base, x: ctx.tile[0], y: ctx.tile[1] }));
         break;
       }
       case "object_first_ready":
@@ -176,12 +218,12 @@ export class World {
         for (let i = 0; i < 2; i++) this.spill(`${e.seq}:${i}`, "seeds", ctx.tile?.[0] ?? o.x, ctx.tile?.[1] ?? o.y);
         break;
       case "step_done": {
-        const op = d.op ?? ctx.op;
+        const op = d.op ?? ctx.op, target = typeof d.target === "string" ? d.target : ctx.target;
         if (op === "plant") {
-          const bed = this.bed(ctx.target, ctx.tile, false);
+          const bed = this.bed(target, ctx.tile, false);
           if (bed) { bed.planted = e.tick; bed.ripe = e.tick + RIPE_TICKS; }
-        } else if (op === "place" && ctx.target?.startsWith("tile:")) {
-          const t = ctx.target.slice(5).split(",").map(Number);
+        } else if (op === "place" && target?.startsWith("tile:")) {
+          const t = target.slice(5).split(",").map(Number);
           if (t.length === 2 && t.every(Number.isFinite)) this.paths.push(t);
         }
         break;
@@ -191,6 +233,21 @@ export class World {
         if (s) s.amount = Math.min(SOURCE_MAX[s.kind ?? ""] ?? 4, (s.amount ?? 0) + (Number(d.amount) || 1));
         break;
       }
+      case "act_started":
+        this.act = asAct(d.act) ?? this.act;
+        if (typeof d.object === "string") this.centre = d.object;
+        if (d.act === "opening") this.lit.clear();
+        break;
+      case "prize_found": {
+        const id = String(d.piece ?? e.subjects?.[0] ?? "");
+        this.finds.set(id, typeof d.name === "string" ? d.name : /^(.+?) turned up/.exec(e.public_text ?? "")?.[1] ?? "find");
+        if (typeof d.x === "number" && typeof d.y === "number") this.spill(id, "stone", d.x, d.y);
+        break;
+      }
+      case "celebration":
+        this.light(list(d.objects ?? e.subjects));
+        if (d.lit && this.centre) this.light([this.centre]);
+        break;
       case "rain_started": this.raining = true; break;
       case "rain_stopped": this.raining = false; break;
     }

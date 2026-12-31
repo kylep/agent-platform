@@ -23,7 +23,7 @@ const nums = (key: string, d: string) => (q.get(key) ?? d).split(",").map(Number
 const CUES: Cue["type"][] = [
   "pickup", "drop", "piece_placed", "project_started", "built", "harvest", "ripe", "planted", "meet", "talk", "invite",
   "accepted", "declined", "blocked", "failed", "refused", "guess", "guess_right", "guess_wrong", "idea", "tool_broken",
-  "repaired", "wish", "wish_granted", "rain_soon", "rain_start", "rain_stop", "moment", "open", "close",
+  "repaired", "wish", "wish_granted", "gift", "prize", "act", "party", "rain_soon", "rain_start", "rain_stop", "moment", "open", "close",
 ];
 const done = () => { document.title = "ready"; };
 
@@ -102,7 +102,7 @@ const actor = (id: string, x: number, z: number, want: ActorView["want"] = null)
   id, kind: "character", x, z, heading: 0, speed: 0, motion: "idle", emotion: "neutral", carry: null, want, lookAt: null, asleep: false,
 });
 const model = (actors: ActorView[]): SceneModel => ({
-  time: 0, actors, objects: [], loose: [], sources: [], flags: [], paths: [], bridge: false, raining: false, wetness: 0, live: true, cues: [],
+  time: 0, actors, objects: [], loose: [], sources: [], flags: [], paths: [], bridge: false, raining: false, wetness: 0, act: "middle", live: true, cues: [],
 });
 const COLOURS = [C.blue, C.red, C.leaf, C.violet, C.orange, C.teal, C.pink, C.navy];
 
@@ -186,11 +186,11 @@ function sheet(shots: Shot[], times: number[]) {
 }
 
 const cueShot = (type: Cue["type"]): Shot => {
-  const big = type === "built" || type === "rain_stop" || type === "open" || type === "wish_granted" || type === "project_started";
+  const big = type === "built" || type === "rain_stop" || ["open", "prize", "act", "party"].includes(type) || type === "wish_granted" || type === "project_started";
   const icon: Icon | undefined = type === "built" || type === "project_started" ? "shelter" : ["pickup", "drop", "piece_placed"].includes(type) ? "wood" : undefined;
-  const pair = ["meet", "talk", "invite", "accepted", "declined"].includes(type);
-  const actors = type === "built" ? [actor("pai", -2.2, 0.6), actor("olu", 2.2, 0.6)] : pair ? [actor("pai", -0.6, 0), actor("olu", 0.6, 0)] : [actor("pai", 0, 0)];
-  const own = ["pickup", "drop", "piece_placed", "planted", "harvest", "ripe", "guess", "guess_right", "guess_wrong", "repaired"].includes(type);
+  const pair = ["gift", "meet", "talk", "invite", "accepted", "declined"].includes(type);
+  const actors = type === "built" ? [actor("pai", -2.2, 0.6), actor("olu", 2.2, 0.6)] : pair ? [actor("pai", type === "gift" ? -1.5 : -0.6, 0), actor("olu", type === "gift" ? 1.5 : 0.6, 0)] : [actor("pai", 0, 0)];
+  const own = ["prize", "pickup", "drop", "piece_placed", "planted", "harvest", "ripe", "guess", "guess_right", "guess_wrong", "repaired"].includes(type);
   if (own) actors[0].x = -0.8;
   return {
     label: type, actors, look: type === "built" ? 2.9 : big ? 2 : 1.2, dist: type === "built" ? 15 : big ? 12 : 8, house: type === "built",
@@ -294,7 +294,7 @@ function cost() {
     m.time = 100 + i / 60;
     busy(m, i / 60, state);
     m.raining = true;
-    if (i % Number(q.get("every") ?? 240) === 0) m.cues = [{ type: "built", at: m.time, actor: null, icon: "shelter", x: 0, z: 0, interest: 1 }];
+    if (i % Number(q.get("every") ?? 240) === 0) m.cues = [{ type: (q.get("cue") ?? "built") as Cue["type"], at: m.time, actor: null, icon: "shelter", x: 0, z: 0, interest: 1 }];
     const a = performance.now();
     s.fx.update(1 / 60, m, s.camera, headOf);
     const b = performance.now(), idle = i % 2 === 1;
@@ -329,31 +329,73 @@ function cost() {
   run();
 }
 
-/** Peak, loudness and pitch of each sound, since nobody can hear a log. */
-async function sound() {
-  const rate = 44100, rows: Record<string, unknown> = {};
-  const jobs: [string, (s: Sound) => void][] = [
-    ...CUES.map((type) => [type, (s: Sound) => s.cue({ type, at: 0, actor: null, x: 0, z: 0, interest: 1 })] as [string, (s: Sound) => void]),
-    ...["pai", "olu", "kai"].map((id) => ["voice " + id, (s: Sound) => s.syllable(id, 0, 0, 7)] as [string, (s: Sound) => void]),
-    ["step", (s) => s.step(actor("pai", 0, 0), true, 0)],
-    ["rain", (s) => { const m = model([]); m.live = false; s.update(m, { position: new Vector3(0, 5, 10) }, 1); }],
-  ];
-  for (const [name, fire] of jobs) {
-    const ctx = new OfflineAudioContext(2, rate * 2.5, rate), s = new Sound([{ x: 0, z: 0 }]);
-    s.attach(ctx);
-    fire(s);
-    const buf = await ctx.startRendering(), d = buf.getChannelData(0);
-    let peak = 0, sum = 0, crossings = 0, end = 0;
-    for (let i = 0; i < d.length; i++) {
-      const v = Math.abs(d[i]);
-      if (v > peak) peak = v;
-      if (v > 0.003) end = i;
-      sum += d[i] * d[i];
-      if (i && d[i] > 0 !== d[i - 1] > 0) crossings++;
+/** Runs half a minute of village through the real sound code, offline. */
+async function mix(only: string, seconds: number, shapes = false) {
+  const rate = 44100, ctx = new OfflineAudioContext(2, rate * seconds, rate);
+  const s = new Sound([-28, -20, -12, -4, 4, 12, 20, 28].map((x) => ({ x, z: -13.5 })).concat([{ x: 16.5, z: -4.5 }]));
+  s.attach(ctx);
+  if (shapes) {
+    // Swap every oscillator and noise loop for a steady 1, so what comes out is
+    // the volume envelopes alone and any step in them is an audible click.
+    const inside = s as unknown as Record<string, { gain: AudioNode; osc?: AudioNode; filter?: AudioNode; f1?: AudioNode; f2?: AudioNode }[]>;
+    const one = ctx.createConstantSource();
+    one.start();
+    for (const pool of ["sines", "tris", "hisses", "voices"]) for (const o of inside[pool]) {
+      for (const node of [o.osc, o.filter, o.f1, o.f2]) node?.disconnect();
+      one.connect(o.gain);
     }
-    rows[name] = [+peak.toFixed(3), +Math.sqrt(sum / d.length).toFixed(4), +(end / rate).toFixed(2), Math.round(crossings / 5)];
   }
-  console.log("name: [peak, rms, seconds, mean Hz] " + JSON.stringify(rows));
+  const single = only.startsWith("cue:") ? only.slice(4) as Cue["type"] : null;
+  const has = (k: string) => only === "all" || only === k || (only === "day" && k !== "party" && k !== "rain");
+  const m = model([]), cam = new PerspectiveCamera(30, 1.7, 0.1, 100), partyAt = only === "party" ? 1 : 24;
+  m.live = has("birds");
+  if (!has("water")) Object.assign(s, { waterAt: [] });
+  cam.position.set(0, 6, 12); cam.lookAt(0, 0.5, 0); cam.updateMatrixWorld();
+  const who = ["pai", "olu", "kai", "moss"], cues = CUES.filter((c) => !["party", "rain_start", "rain_stop", "talk"].includes(c));
+  let n = 0, fired = 0;
+  const step = () => {
+    const t = n / 60;
+    m.time = 100 + t;
+    if (has("voices")) who.forEach((id, i) => { if (n % 42 === i * 9) s.syllable(id, i - 2, 0, Math.floor(n / 42)); });
+    if (has("steps") && n % 18 === 0) s.step(actor("pai", 1, 1), n % 36 === 0, 0);
+    if (has("steps") && n % 13 === 0) { const r = actor("olu", -2, 0); r.motion = "run"; s.step(r, n % 26 === 0, 0); }
+    if (has("cues") && t < 24 && n % 48 === 20) s.cue({ type: cues[fired++ % cues.length], at: m.time, actor: null, x: 1, z: 0, interest: 1 });
+    if (has("party")) {
+      if (n === partyAt * 60) s.cue({ type: "party", at: m.time, actor: null, x: 0, z: 0, interest: 1 });
+      const p = t - partyAt;
+      if (p > 1 && p < 19 && n % (p > 16 ? 15 : 45) === 0) s.rocket(Math.sin(n) * 5, -4, 0.5, n);
+    }
+    if (single && n === 6) s.cue({ type: single, at: m.time, actor: null, x: 0, z: 0, interest: 1 });
+    s.update(m, cam, only === "rain" || (only === "all" && t > 12 && t < 20) ? 1 : 0);
+    n++;
+  };
+  const tick = (at: number) => { if (at < seconds - 0.05) void ctx.suspend(at).then(() => { step(); tick(at + 1 / 60); void ctx.resume(); }); };
+  step();
+  tick(1 / 60);
+  return ctx.startRendering();
+}
+async function sound() {
+  const seconds = Number(q.get("s") ?? 12), rate = 44100, out: Record<string, unknown> = {};
+  for (const only of (q.get("stem") ?? "birds,water,rain,steps,voices,cues,party,all," + CUES.map((c) => "cue:" + c).join(",")).split(",")) {
+    const long = only === "all" ? 46 : only === "party" ? 24 : only === "cues" ? 24 : only.startsWith("cue:") ? 4 : seconds;
+    const buf = await mix(only, long), l = buf.getChannelData(0), r = buf.getChannelData(1);
+    let peak = 0, sum = 0, clipped = 0, dc = 0, step = 0, stepAt = 0;
+    for (let i = 1; i < l.length; i++) {
+      const v = Math.max(Math.abs(l[i]), Math.abs(r[i]));
+      if (v > peak) peak = v;
+      if (v >= 0.999) clipped++;
+      sum += (l[i] * l[i] + r[i] * r[i]) / 2; dc += l[i];
+    }
+    const e = (await mix(only, long, true)).getChannelData(0);
+    for (let i = 1; i < e.length; i++) if (Math.abs(e[i] - e[i - 1]) > step) { step = Math.abs(e[i] - e[i - 1]); stepAt = i / rate; }
+    out[only] = { peakDb: +(20 * Math.log10(peak)).toFixed(1), rmsDb: +(10 * Math.log10(sum / l.length)).toFixed(1), clipped, dc: +(dc / l.length).toFixed(5), biggestStep: +step.toFixed(4), stepAt: +stepAt.toFixed(3) };
+    if (q.has("wav")) {
+      const pcm = new Int16Array(l.length * 2);
+      for (let i = 0; i < l.length; i++) { pcm[2 * i] = Math.max(-1, Math.min(1, l[i])) * 32767; pcm[2 * i + 1] = Math.max(-1, Math.min(1, r[i])) * 32767; }
+      (window as unknown as Record<string, unknown>).__pcm = pcm;
+    }
+  }
+  console.log(Object.entries(out).map(([k, v]) => k + " " + JSON.stringify(v)).join("\n"));
   done();
 }
 

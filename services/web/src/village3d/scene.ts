@@ -14,6 +14,8 @@ export interface VillageScene {
   setSound(on: boolean): void;
   setTimeOfDay(hour: number | null): void;
   onPick(handler: (id: string | null) => void): void;
+  /** Called once if drawing keeps failing, so the page can say so instead of freezing. */
+  onBroken(handler: () => void): void;
   dispose(): void;
 }
 
@@ -28,6 +30,11 @@ const lookOf = (id: string): CastId => {
 /** Everyone is drawn a little smaller than modelled, so a tile holds one body. */
 const BODY = .8;
 
+/** Where the stream and the pond can be heard. */
+const WATER = [-28, -20, -12, -4, 4, 12, 20, 28].map((x) => ({ x, z: -13.5 })).concat([{ x: 16.5, z: -4.5 }]);
+/** The finale is held at dusk, when fireworks and lanterns look their best. */
+const DUSK = 18.9;
+
 /** Short beats that should not be cut off by the next sample. */
 const BUILT: Cue["type"][] = ["built", "wish_granted", "close"];
 /** A village day passes in 24 minutes, and never gets darker than a warm dusk while people play. */
@@ -38,7 +45,7 @@ export async function createVillageScene(canvas: HTMLCanvasElement, terrain: str
   await loadCharacters();
   const world = createWorld(terrain);
   stage.scene.add(world.root);
-  const fx = createFx({ ground: world.ground, streaks: false });
+  const fx = createFx({ ground: world.ground, streaks: false, water: WATER });
   stage.scene.add(fx.root);
   const overlay = new Scene();        // drawn after the finishing pass, so white stays white
   overlay.add(fx.overlay);
@@ -50,7 +57,8 @@ export async function createVillageScene(canvas: HTMLCanvasElement, terrain: str
   const heads = new Map<string, Vector3>();
   const focus = new Vector3(), look = new Vector3(), at = new Vector3();
   let sample: ((now: number) => SceneModel) | null = null;
-  let hour: number | null = null, frame = 0, last = 0, closed = false;
+  let hour: number | null = null, shown: number | null = null, frame = 0, last = 0, closed = false;
+  let bad = 0, broken: (() => void) | null = null;
   let pick: ((id: string | null) => void) | null = null;
   let model: SceneModel | null = null;
 
@@ -115,7 +123,10 @@ export async function createVillageScene(canvas: HTMLCanvasElement, terrain: str
   function step(dt: number, now: number) {
     if (!sample) return;
     const m = model = sample(now);
-    world.setTimeOfDay(hour ?? hourAt(m.time, m.live));
+    // The sun glides to wherever the day's story wants it.
+    const want = hour ?? (m.act === "finale" ? DUSK : m.act === "opening" ? 9 : hourAt(m.time, m.live));
+    shown = shown === null || Math.abs(want - shown) > 14 ? want : shown + (want - shown) * (1 - Math.exp(-dt / 7));
+    world.setTimeOfDay(shown);
     world.update(dt, m);
     act(dt, m);
     aim(dt, m);
@@ -132,7 +143,11 @@ export async function createVillageScene(canvas: HTMLCanvasElement, terrain: str
     frame = requestAnimationFrame(loop);
     const dt = Math.min(.1, Math.max(0, (ms - last) / 1000));
     last = ms;
-    step(dt, ms / 1000);
+    // One bad frame is skipped; two seconds of them means something is really wrong.
+    try { step(dt, ms / 1000); bad = 0; } catch (e) {
+      if (bad++ === 0) console.error("village frame failed", e);
+      if (bad > 120) { closed = true; broken?.(); }
+    }
   }
   frame = requestAnimationFrame((ms) => { last = ms; loop(ms); });
 
@@ -164,11 +179,12 @@ export async function createVillageScene(canvas: HTMLCanvasElement, terrain: str
   };
 
   return {
-    play(next) { sample = next; fx.reset(); },
+    play(next) { sample = next; shown = null; fx.reset(); },
     follow: (id) => director.follow(id),
     setSound(on) { if (on) void fx.sound.enable(); else fx.sound.disable(); },
     setTimeOfDay(h) { hour = h; },
     onPick(handler) { pick = handler; },
+    onBroken(handler) { broken = handler; },
     dispose() {
       closed = true;
       cancelAnimationFrame(frame);

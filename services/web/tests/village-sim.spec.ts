@@ -133,3 +133,62 @@ test("a replay loops without a jump, the same way each time", () => {
   a.r.seek(a.r.duration - 5);
   expect(a.r.sample(0).live).toBe(false);
 });
+
+// --- the show ---------------------------------------------------------------
+
+const tower = { id: "o20", kind: "ornament", name: "A lantern tower", x: 31, y: 21, ready: false, centrepiece: true,
+  slots: [{ m: "wood", filled: false }, { m: "stone", filled: false }] };
+const people = ["ivo", "mara", "neri", "sol", "tessa"].map((id) => ({ id, x: 32, y: 20 }));
+
+test("captions name the build", () => {
+  const sim = createSim(TERRAIN);
+  const named = (id: string, name: string, x: number) => ({ id, kind: "ornament", name, x, y: 30, ready: true });
+  sim.loadState(state({ objects: [tower, named("o1", "A thank-you wall", 10), named("o2", "A flag: it rains, 2 times", 14), named("o3", "A tiny bakery", 18), named("o4", "The Owl's café for 3 friends", 24)],
+    loose: [{ id: "p9", m: "stone", x: 20, y: 20, special: "the blue driftglass" }], show: { act: "opening", centrepiece: "o20" } }));
+  const m = sim.sample(0), of = (id: string) => m.objects.find((o) => o.id === id);
+  expect(m.act).toBe("opening");
+  expect(of("o20")).toMatchObject({ design: "lantern_tower", centrepiece: true, theme: null });
+  expect(of("o1")).toMatchObject({ design: "thank_you_wall", words: ["thank", "you", "wall"] });
+  expect(of("o2")).toMatchObject({ design: "flag", theme: "flag" });
+  expect(of("o3")).toMatchObject({ design: "tiny_bakery", theme: "tiny" });
+  expect(of("o4")).toMatchObject({ design: null, words: ["owl", "café", "friends"] });
+  expect(m.loose[0]).toMatchObject({ special: true, design: "blue_driftglass" });
+});
+
+test("a gift changes hands face to face", () => {
+  const sim = createSim(TERRAIN, { clock: "manual" });
+  sim.loadState(state({ characters: [{ id: "pai", x: 20, y: 20, carry: ["wood"] }, { id: "kai", x: 26, y: 20 }], residents: [] }));
+  sim.onFrame({ tick: 430, characters: [{ id: "pai", x: 25, y: 20 }, { id: "kai", x: 26, y: 20 }] });
+  sim.onEvent(event(1, 436, "gift_given", { to: "kai", materials: ["wood"], pieces: ["p1"], swap: false, x: 26, y: 20 }, { subjects: ["kai"] }));
+  let done: SceneModel | null = null;
+  for (let i = 0; i < 1500 && !done; i++) { const m = sim.sample(i / 60); if (m.cues.some((c) => c.type === "gift" && c.other === "kai")) done = m; }
+  const [pai, kai] = (done as SceneModel | null)?.actors ?? [];
+  expect(Math.hypot(pai.x - kai.x, pai.z - kai.z)).toBeLessThan(1.7);
+  expect(Math.cos(pai.heading - Math.atan2(kai.x - pai.x, kai.z - pai.z))).toBeGreaterThan(0.9);
+});
+
+test("the party stands in an arc round the shared build and leaves the front open", () => {
+  const sim = createSim(TERRAIN, { clock: "manual" });
+  sim.loadState(state({ residents: people, characters: [{ id: "pai", x: 32, y: 20 }], objects: [{ ...tower, ready: true }, bench("o1"), bench("o2")], show: { act: "finale", centrepiece: "o20" } }));
+  sim.onEvent(event(1, 420, "celebration", { objects: ["o20"], object: "o20", lit: true }, { actor: null }));
+  const { model, cues } = run(sim, 0, 25);
+  expect(cues.filter((c) => c.type === "party").length).toBeGreaterThan(1);
+  expect(model.objects.find((o) => o.id === "o20")).toMatchObject({ lit: true, x: 0.5, z: 0.5 });
+  for (const a of model.actors) {
+    expect(Math.hypot(a.x - 0.5, a.z - 0.5)).toBeLessThan(4.6);
+    expect(Math.abs(Math.atan2(a.x - 0.5, a.z - 0.5))).toBeGreaterThan(0.6);
+    expect(["cheer", "wave", "talk"]).toContain(a.motion);
+  }
+});
+
+test("a rare find is announced, taken and held up", () => {
+  const sim = createSim(TERRAIN, { clock: "manual" });
+  sim.loadState(state());
+  sim.onEvent(event(1, 410, "prize_found", { piece: "p7", x: 21, y: 20 }, { actor: null, subjects: ["p7"], public_text: "the striped shell turned up near the dock: there is only one" }));
+  expect(run(sim, 0, 5).model.loose).toMatchObject([{ id: "p7", special: true, design: "striped_shell" }]);
+  sim.onEvent(event(2, 440, "pickup", { material: "stone", from: "p7", piece: "p7" }));
+  sim.onEvent(event(3, 440, "prize_taken", { piece: "p7" }, { subjects: ["p7"] }));
+  const { model, cues } = run(sim, 5, 12);
+  expect(model.loose).toEqual([]);
+  expect(cues.find((c) => c.type === "prize" && c.actor === "pai")?.interest).toBe(1);
+});

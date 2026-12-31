@@ -45,6 +45,7 @@ export default function VillageScene() {
       if (stop) { made.dispose(); return; }
       scene.current = made;
       made.onPick(follow);
+      made.onBroken(() => setMode("unavailable"));
 
       const sim = createSim(first.terrain);
       let showing: "live" | "replay" | null = null;

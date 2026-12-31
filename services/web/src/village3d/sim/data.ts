@@ -16,24 +16,29 @@ export interface RawObject { id: string; kind?: string | null; name?: string | n
   cracked?: boolean | null; broken?: boolean | null;
   decor?: { facing?: string | null; colour?: string | null } | null;
   crop?: { ripe_at: number; planted_at?: number | null } | null;
-  rack?: { load?: number | null; done_at?: number | null } | null }
+  rack?: { load?: number | null; done_at?: number | null } | null;
+  centrepiece?: boolean | null; special?: string | null }
 export interface RawSource { id: string; kind?: string | null; material?: string | null; x: number; y: number;
   amount?: number | null }
-export interface RawLoose { id: string; m?: string | null; x: number; y: number }
+export interface RawLoose { id: string; m?: string | null; x: number; y: number; special?: string | null }
 export interface RawWorld { tick?: number | null; characters?: RawActor[] | null; residents?: RawActor[] | null;
   objects?: RawObject[] | null; sources?: RawSource[] | null; loose?: RawLoose[] | null;
   projects?: { id: string; object_id?: string | null; state?: string | null }[] | null;
   paths?: number[][] | null; bridge?: number[][] | null; places?: Record<string, number[]> | null;
-  weather?: { raining?: boolean | null; wetness?: number | null } | null }
+  weather?: { raining?: boolean | null; wetness?: number | null } | null;
+  show?: { act?: string | null; centrepiece?: string | null; celebrating?: boolean | null } | null }
 export interface RawSession { id?: string; state?: string | null }
 export interface RawState { session?: RawSession | null;
   snapshot?: { tick?: number | null; frame_tick?: number | null; state?: RawWorld | null } | null;
   rules?: { players?: string[] | null } | null; terrain?: string[] | null }
 export interface RawFrame { session_id?: string; tick: number; characters?: RawActor[] | null;
-  residents?: RawActor[] | null; objects?: RawObject[] | null; weather?: RawWorld["weather"] }
+  residents?: RawActor[] | null; objects?: RawObject[] | null; weather?: RawWorld["weather"];
+  loose?: RawLoose[] | null; sources?: Record<string, number | null> | RawSource[] | null; paths?: number[][] | null }
 export interface RawEvent { seq: number; tick: number; kind: string; actor?: string | null;
   subjects?: string[] | null; public_text?: string | null; data?: Record<string, unknown> | null;
-  superseded?: boolean | null }
+  superseded?: boolean | null;
+  /** Set by the replay: the thing changes, but nobody had time to be seen doing it. */
+  mute?: boolean }
 
 /** A stable small number for an id, so choices differ per actor but never per run. */
 export function hash(s: string): number {

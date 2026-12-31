@@ -37,8 +37,9 @@ const finish = `
     col*=max(vec3(.32),1.-occ*vec3(.036,.045,.051));
     vec2 q=st-.5;
     col*=1.03-.48*dot(q,q);
-    col+=texture2D(bloom,st).rgb*mix(.85,.24,day);
+    col+=texture2D(bloom,st).rgb*mix(.49,.19,day);
     col+=vec3(1.,.57,.21)*(.09+.13*gold)*day*(1.-rain)*pow(max(0.,st.y-st.x*.55),3.);
+    col=min(col,vec3(.70))+.30*(1.-exp(-max(vec3(0.),col-.70)*3.34));
     col=pow(col,vec3(1.043,1.06,1.055));
     gl_FragColor=vec4(col,1.);
     #include <colorspace_fragment>
@@ -116,7 +117,7 @@ export function sky() {
     vertexShader: `varying vec3 ray;
       void main(){ray=position; gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);}`,
     fragmentShader: `varying vec3 ray;
-      uniform float day,gold,rain;
+      uniform float day,gold,rain,wet,fete;
       void main(){
         vec3 d=normalize(ray);
         vec3 col=mix(mix(vec3(1.,.94,.69),vec3(1.,.54,.24),gold),vec3(.17,.67,1.),smoothstep(-.06,.34,d.y));
@@ -124,6 +125,13 @@ export function sky() {
         col+=vec3(.48,.26,.04)*pow(sun,9.);
         col=mix(vec3(.018,.055,.175)+vec3(.08,.12,.2)*(1.-smoothstep(0.,.25,d.y)),col,day);
         col=mix(col,vec3(.46,.64,.75)*(.22+.78*day),rain);
+        vec3 dusk=mix(vec3(.72,.27,.29),vec3(.105,.076,.29),smoothstep(-.06,.21,d.y));
+        dusk=mix(dusk,vec3(.019,.03,.13),smoothstep(.17,.61,d.y));
+        col=mix(col,dusk,fete*(1.-day)*.92);
+        float a=length(vec2(dot(d,vec3(.94,0.,.34)),d.y+.125));
+        vec3 band=.5+.5*cos((a-.456)*78.+vec3(0.,2.,4.));
+        col=mix(col,.22+.76*band,day*(1.-rain)*smoothstep(.07,.48,wet)*.44*
+          (1.-smoothstep(.025,.046,abs(a-.454)))*smoothstep(.06,.21,d.y));
         gl_FragColor=vec4(col,1.);
         #include <colorspace_fragment>
       }`

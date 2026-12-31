@@ -3,18 +3,21 @@ import { type Land, waterY } from './land'
 import { abs, cos, pick, PI, rand, sin, sqrt, Studio, tau } from './studio'
 
 export function flower(b: Studio, x: number, y: number, z: number, s: number, color: number, lily = false) {
-  const h = lily ? .04 : rand(.29, .52) * s
+  if (x > -11 && x < -5 && z > -6.5 && z < 5) s *= .39
+  const variation = sin(x * 138.4 + z * 57.9)
+  const h = lily ? .04 : rand(.24, .59) * s * (1 + variation * .16)
   b.piece('flower', color, x, y + h * .671, z, .157 * s, .121 * s, .157 * s, 'leaf')
   if (!lily) {
     b.piece('pip', c.fern, x, y + h * .48, z, .021, h * .61, .021, 'leaf')
     for (let k = -1; k <= 1; k += 2) b.piece('pip', pick(c.leaves), x + k * .063 * s, y + h * .4, z, .064 * s, .145 * s, .051 * s, 'leaf', -k * .8)
   }
   b.push(x, y + h, z, rand(-.97, .97), s, rand(-.54, .54), lily ? -1.31 : rand(-.92, -.29))
-  for (let i = 0; i < 6; i++) {
-    const a = tau * i / 6
-    b.piece('pip', color, sin(a) * .085, cos(a) * .085, 0, .064, .096, .052, 'leaf', -a)
+  const count = lily ? 8 : variation < -.45 ? 5 : variation < .4 ? 7 : 4
+  for (let i = 0; i < count; i++) {
+    const a = tau * i / count
+    b.piece('petal', color, sin(a) * .085, cos(a) * .085, .012, .33 / count, .09 - .023 * variation, .052, 'petals', -a, 0, .34 + .26 * variation)
   }
-  b.piece('pip', c.honey, 0, 0, .055, .071, .071, .055, 'leaf')
+  b.piece('petal', c.honey, 0, 0, .073, .062, .062, .046, 'petals')
   b.pop()
 }
 export function flowers(b: Studio, g: Land, x: number, z: number, n: number, r: number, scale = 1) {
@@ -68,7 +71,7 @@ export function orchard(b: Studio, x: number, y: number, z: number, s: number, f
     const bx = sin(a) * l, by = trunk + h * 1.79, bz = cos(a) * l
     const r = (detail ? 1.02 : 1.31) * (.48 + .52 * full)
     if (i / n > full + .12) continue
-    b.piece('ball', pick(forest ? c.dark : c.canopy), bx, by, bz, r, r, r, 'leaf')
+    b.piece('crown', pick(forest ? c.dark : c.canopy), bx, by, bz, r, r * (1 + .089 * sin(a)), r, 'crown', a)
     if (!detail) continue
     for (let j = 0; j < 12; j++) {
       const v = rand(-1, 1), angle = rand(0, tau), rad = sqrt(1 - v * v) * r
@@ -76,7 +79,13 @@ export function orchard(b: Studio, x: number, y: number, z: number, s: number, f
       if (j === 1 && fruit) {
         b.piece('bud', fruit, dx, dy - .107, dz, .184, .178, .181, 'glaze')
         b.piece('pip', c.pine, dx + .061, dy + .066, dz, .053, .123, .074, 'leaf', -.96)
-      } else b.piece('pip', pick(forest ? c.leaves : c.tips), dx, dy, dz, .098, .196, .106, 'leaf', angle, 0, rand(0, 2))
+      } else {
+        const tint = pick(forest ? c.leaves : c.tips)
+        b.push(dx, dy, dz, angle, 1, 0, rand(0, 2) * .22 - v)
+        b.piece('pip', tint, .081, .053, 0, .104, .195, .061, 'leaf', -.84)
+        b.piece('pip', tint, -.064, .065, .021, .088, .157, .064, 'leaf', .54)
+        b.pop()
+      }
     }
   }
   b.pop()
@@ -161,11 +170,11 @@ export function greenery(b: Studio, g: Land) {
   for (let i = 0; i < 64; i++) {
     const a = tau * i / 64, r = rand(47, 59)
     b.piece('ball', pick(c.hills), cos(a) * r, -4, sin(a) * r, rand(7, 14), rand(9, 19), 10)
-    b.piece('ball', c.milk, cos(a) * r, rand(11, 21), sin(a) * r, rand(3, 9), rand(1, 2.4), 3)
+    b.piece('cloud', c.milk, cos(a) * r, rand(11, 21), sin(a) * r, rand(3, 9), rand(1, 2.4), 3)
   }
   for (let i = 0; i < 95; i++) {
     const x = rand(10, 22.6), z = rand(-8.4, -.7), r = rand(.127, .36)
-    if (g.coast(x, z) > -.29 || abs(x - 16) < 2 && abs(z + 4.5) < 1.67) continue
+    if (g.coast(x, z) > -.29 || abs(x - 17.34) < 3.06 && abs(z + 4.5) < 1.67) continue
     b.piece('bud', pick(c.leaves), x, waterY + .014, z, r, .032, r * .86)
     if (i % 3 === 0) flower(b, x, waterY + .06, z, .86, pick([c.rose, c.blush, c.milk]), true)
   }

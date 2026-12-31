@@ -2,16 +2,16 @@ import * as T from 'three'
 import { white } from './palette'
 
 export const air = {
-  clock: { value: 0 }, sunDir: { value: new T.Vector3(-.59, 1, -.64).normalize() },
-  day: { value: 1 }, gold: { value: 0 }, rain: { value: 0 }, wet: { value: 0 },
+  beacon: { value: new T.Vector3() }, clock: { value: 0 }, sunDir: { value: new T.Vector3(-.59, 1, -.64).normalize() },
+  night: { value: 0 }, fete: { value: 0 }, day: { value: 1 }, gold: { value: 0 }, rain: { value: 0 }, wet: { value: 0 },
   focusPoint: { value: new T.Vector3() }, focalLength: { value: 10 }
 }
 
 const cache = new Map<string, T.MeshLambertMaterial>()
 const uniforms = `
-  uniform float clock,day,gold,rain,wet,focalLength;
-  uniform vec3 sunDir,focusPoint;
-  varying vec3 wp;
+  uniform float clock,day,fete,gold,rain,wet,focalLength;
+  uniform vec3 sunDir,focusPoint,beacon;
+  varying vec3 wp,local;
   varying float height,lamplight;
 `
 export function paint<M extends T.Material>(color: M, style?: string): M
@@ -21,7 +21,7 @@ export function paint(color: T.ColorRepresentation | T.Material, style = 'clay')
   const key = (color instanceof T.Color ? color.getHex() : color) + '/' + style
   let m = cache.get(key)
   if (m) return m
-  m = new T.MeshLambertMaterial({ color, side: style === 'grass' ? T.DoubleSide : T.FrontSide, vertexColors: style === 'meadow' || style === 'water' })
+  m = new T.MeshLambertMaterial({ color, side: style === 'grass' || style === 'sail' || style === 'silk' ? T.DoubleSide : T.FrontSide, vertexColors: style === 'meadow' || style === 'water' })
   m.name = style
   if (style === 'ghost') {
     m.transparent = true
@@ -31,14 +31,18 @@ export function paint(color: T.ColorRepresentation | T.Material, style = 'clay')
   m.customProgramCacheKey = () => style
   m.onBeforeCompile = s => {
     Object.assign(s.uniforms, air)
-    const leaf = style === 'leaf', grass = style === 'grass'
+    const leaf = style === 'leaf' || style === 'crown' || style === 'petals', grass = style === 'grass'
     s.vertexShader = uniforms + s.vertexShader.replace('#include <project_vertex>', `
       vec4 w=vec4(transformed,1.);
+      ${style === 'silk' ? `
+        w.z+=.138*sin(4.188*clock-5.*position.x)*position.x;
+        w.y+=.062*sin(4.188*clock-3.*position.x)*position.x;
+      ` : ''}
       #ifdef USE_INSTANCING
         w=instanceMatrix*w;
       #endif
       w=modelMatrix*w;
-      height=position.y;
+      height=position.y; local=position;
       ${leaf || grass || style === 'flag' ? `
         float gust=sin(w.x*1.9+w.z*1.1+clock*2.0944)+.5*sin(w.z*3.4-w.x*2.1+clock*3.77);
         w.x+=gust*${grass ? '.053*max(0.,height)' : '.033'};
@@ -48,7 +52,9 @@ export function paint(color: T.ColorRepresentation | T.Material, style = 'clay')
       if(day<.95||rain>.05){
         // Pools of lantern light on paving, shutters and leaves.
         vec3 u=w.xyz;
-        for(int i=0;i<9;i++){
+        vec3 toward=beacon-u;
+        lamplight+=1.22/(1.+.38*dot(toward,toward));
+        if(abs(u.x-2.)<18. && abs(u.z+1.5)<13. && u.y<5.) for(int i=0;i<9;i++){
           vec3 lamp=i==0?vec3(-4.22,2.09,-2.4):i==1?vec3(4.84,2.09,-2.69):
             i==2?vec3(-2.74,1.34,-5.22):i==3?vec3(-11.34,1.23,6.):
             i==4?vec3(6.58,1.67,6.91):i==5?vec3(9.,1.47,-5.32):
@@ -65,6 +71,14 @@ export function paint(color: T.ColorRepresentation | T.Material, style = 'clay')
       vec3 n=normalize((vec4(normal,0.)*viewMatrix).xyz);
       vec3 v=normalize(cameraPosition-wp);
       vec3 albedo=diffuseColor.rgb;
+      ${style === 'silk' ? `
+        vec2 mark=vec2((local.x-.37)*1.62,local.y);
+        float a=atan(mark.x,mark.y);
+        float star=1.-smoothstep(.195,.21,length(mark)*(1.-.32*cos(a*5.)));
+        float seam=1.-smoothstep(.023,.026,abs(local.x-.067));
+        albedo=mix(albedo,vec3(1.,.91,.61),max(star,seam));
+        albedo*=.87+.19*sin(clock*4.188-local.x*5.);
+      ` : ''}
       float shadow=getShadowMask();
       float cloud=sin(wp.x*.36-clock*.22+sin(wp.z*.6))+.68*sin(.48*wp.z+.1*clock);
       shadow*=1.-.36*smoothstep(.48,1.62,cloud);
@@ -85,21 +99,37 @@ export function paint(color: T.ColorRepresentation | T.Material, style = 'clay')
         albedo*=mix(vec3(.49,.63,.52),vec3(1.27,1.16,.98),smoothstep(${grass ? '0.' : '-1.'},1.,height));
         lit+=.19*shadow;
       `: ''}
-      vec3 skyLight=mix(vec3(.119,.194,.435),vec3(1.),day);
+      ${style === 'crown' ? `
+        // A broken stipple of overlapping leaf pairs, fixed to the bobbing crown.
+        vec3 q=local*5.4;
+        vec3 cell=floor(q);
+        float h=fract(52.982*fract(dot(cell,vec3(.06711,.005837,.0713))));
+        vec3 a=fract(q)-.5;
+        vec3 ax=normalize(cross(normalize(local),vec3(.17,1.,.21)));
+        vec3 ay=cross(normalize(local),ax);
+        vec2 p=vec2(dot(a,ax),dot(a,ay));
+        p.x+=.13-h*.26;
+        p.y-=abs(p.x)*.65;
+        float r=length(vec2((abs(p.x)-.147)*.83,p.y));
+        float fleck=(1.-smoothstep(.09,.133,r))*(1.-smoothstep(.17,.38,abs(dot(a,local))));
+        albedo*=1.+fleck*(h>.27?.23:-.19);
+      ` : ''}
+      vec3 skyLight=mix(vec3(.155,.201,.465),vec3(1.),day);
       vec3 direct=mix(vec3(1.22,.91,.49),vec3(1.8,.69,.22),gold);
       float sunPower=(.066+.87*day)*(1.-rain*.84);
       vec3 outgoingLight=albedo*(ambient*skyLight*mix(vec3(1.),vec3(.65,.78,.96),rain)+direct*lit*sunPower);
       float gloss=max(0.,dot(normalize(v+sunDir),n));
       outgoingLight+=vec3(1.,.83,.53)*shadow*sunPower*(pow(gloss,22.)*.055+edge*(.06+.7*max(0.,nl)));
       float lamps=max(.5*rain,1.-smoothstep(.12,.95,day));
-      outgoingLight+=albedo*vec3(1.56,.69,.18)*lamplight*lamps;
+      outgoingLight+=albedo*vec3(1.53,.607,.139)*lamplight*lamps;
       outgoingLight*=1.-wet*.20;
       outgoingLight+=skyLight*wet*(.48*pow(gloss,55.)+.16*edge);
       outgoingLight=mix(outgoingLight,vec3(.49,.7,.94)*skyLight,puddle*(.32+.46*edge));
       ${style === 'glaze' ? `
         outgoingLight+=skyLight*vec3(1.,.88,.76)*(.55*pow(max(0.,dot(n,normalize(vec3(-.48,.68,.62)))),48.)+.24*edge);
       `: ''}
-      ${style === 'glow' ? 'outgoingLight=albedo*1.5;' : ''}
+      ${style === 'petals' ? 'outgoingLight=outgoingLight/(1.+.58*outgoingLight);' : ''}
+      ${style === 'glow' ? 'outgoingLight=albedo*(.69+.37*max(0.,n.y)+.38*facing);' : ''}
       ${style === 'window' ? 'outgoingLight=mix(outgoingLight,vec3(1.8,.84,.14),max(rain*.73,1.-smoothstep(.12,.85,day)));' : ''}
       ${style === 'ghost' ? 'outgoingLight=vec3(.76,1.,1.); diffuseColor.a=.08+.75*pow(1.-facing,1.6);' : ''}
       ${style === 'water' || style === 'splash' ? `
@@ -114,7 +144,7 @@ export function paint(color: T.ColorRepresentation | T.Material, style = 'clay')
       `: ''}
       float dist=length(cameraPosition-wp);
       float haze=1.-exp(-(.025+.016*rain)*max(0.,dist-focalLength*.96-1.8));
-      vec3 mist=mix(vec3(.067,.114,.26),mix(vec3(1.,.9,.68),vec3(1.,.56,.28),gold),day);
+      vec3 mist=mix(vec3(.139,.126,.314),mix(vec3(1.,.9,.68),vec3(1.,.56,.28),gold),day);
       outgoingLight=mix(outgoingLight,mix(mist,vec3(.49,.67,.8)*skyLight,rain),haze);
       outgoingLight=min(outgoingLight,vec3(.78))+.22*(1.-exp(-max(vec3(0.),outgoingLight-.78)*4.55));
       #include <opaque_fragment>`)

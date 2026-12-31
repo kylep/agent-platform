@@ -1,5 +1,6 @@
 // Small seeded maths shared by the effects. Nothing here allocates.
-import { DataTexture, FloatType, LinearFilter, RedFormat } from "three";
+import { DataTexture, FloatType, LinearFilter, RedFormat, Vector3 } from "three";
+import type { PerspectiveCamera } from "three";
 import { MAP_H, MAP_W } from "../types";
 import type { Ground } from "../types";
 
@@ -49,6 +50,38 @@ export class Rng {
   }
   range(a: number, b: number) { return a + (b - a) * this.next(); }
   sign() { return this.next() < 0.5 ? -1 : 1; }
+}
+
+/** Where the camera is and what it can see, for things staged for the viewer. */
+export class View {
+  readonly pos = new Vector3(0, 7, 14);
+  readonly right = new Vector3(1, 0, 0);
+  readonly up = new Vector3(0, 1, 0);
+  readonly forward = new Vector3(0, -0.4, -0.9);
+  /** Half the height and width of the picture at distance 1. */
+  tall = 0.27;
+  wide = 0.47;
+  /** Distance along the view to the ground it looks at. */
+  reach = 15;
+
+  read(camera: { position: Vector3 }, groundY: number) {
+    const cam = camera as PerspectiveCamera;
+    this.pos.copy(cam.position);
+    if (!cam.isPerspectiveCamera) return;
+    cam.updateWorldMatrix(true, false);
+    const e = cam.matrixWorld.elements;
+    this.right.set(e[0], e[1], e[2]);
+    this.up.set(e[4], e[5], e[6]);
+    this.forward.set(-e[8], -e[9], -e[10]);
+    this.tall = Math.tan((cam.fov * Math.PI) / 360);
+    this.wide = this.tall * cam.aspect;
+    this.reach = clamp(this.forward.y < -0.05 ? (this.pos.y - groundY) / -this.forward.y : 24, 5, 26);
+  }
+  /** The world point at a place in the picture (-1..1 each way) and a depth. */
+  point(out: Vector3, nx: number, ny: number, depth: number): Vector3 {
+    return out.copy(this.pos).addScaledVector(this.forward, depth)
+      .addScaledVector(this.right, nx * this.wide * depth).addScaledVector(this.up, ny * this.tall * depth);
+  }
 }
 
 const PER_TILE = 2;

@@ -11,12 +11,23 @@ const state = JSON.parse(read("state.json")), rows: string[] = state.terrain;
 
 function measure(name: string, secs: number, sample: (t: number) => SceneModel) {
   let maxStep = 0, slides = 0, sideways = 0, wet = 0, overlaps = 0, closest = 9, still = 0, walk = 0, total = 0, spins = 0, longest = 0, ms = 0, worst = 0, print = 0;
+  const gifts: number[] = [];
+  let far = 0, atWork = 0;
   const cues: Record<string, number> = {}, motions: Record<string, number> = {}, icons: Record<string, number> = {}, moods: Record<string, number> = {};
   const last = new Map<string, { x: number; z: number; h: number; since: number }>(), clashes = new Map<string, number>(), speeds: number[] = [];
   for (let i = 0; i < secs * 60; i++) {
     const t0 = performance.now(), m = sample(i / 60), took = performance.now() - t0;
     ms += took; worst = Math.max(worst, took);
-    for (const c of m.cues) cues[c.type] = (cues[c.type] ?? 0) + 1;
+    for (const c of m.cues) {
+      cues[c.type] = (cues[c.type] ?? 0) + 1;
+      const p = m.actors.find((a) => a.id === c.actor), q = m.actors.find((a) => a.id === c.other);
+      if (c.type === "gift" && p && q) gifts.push(+Math.hypot(p.x - q.x, p.z - q.z).toFixed(1));
+      if ((c.type === "pickup" || c.type === "piece_placed" || c.type === "built") && p) {
+        const o = m.objects.find((x) => x.id === c.object), near = o ? Math.hypot(p.x - o.x, p.z - o.z) : 0;
+        if (near > 2.6) far++;
+        if (o) atWork++;
+      }
+    }
     for (const a of m.actors) {
       total++;
       motions[a.motion] = (motions[a.motion] ?? 0) + 1;
@@ -39,7 +50,7 @@ function measure(name: string, secs: number, sample: (t: number) => SceneModel) 
     for (let p = 0; p < m.actors.length; p++) for (let q = p + 1; q < m.actors.length; q++) {
       const a = m.actors[p], b = m.actors[q], d = Math.hypot(a.x - b.x, a.z - b.z);
       closest = Math.min(closest, d);
-      if (d < 0.5) { overlaps++; const k = `${a.id}/${b.id}`; clashes.set(k, (clashes.get(k) ?? 0) + 1); }
+      if (d < 0.9 && i > 60) { overlaps++; const k = `${a.id}/${b.id}`; clashes.set(k, (clashes.get(k) ?? 0) + 1); }
     }
   }
   speeds.sort((a, b) => a - b);
@@ -48,6 +59,7 @@ function measure(name: string, secs: number, sample: (t: number) => SceneModel) 
   console.log({ maxStep: +maxStep.toFixed(4), slides, sideways, spins, wet, overlaps, closest: +closest.toFixed(3), walking: `${(walk * 100 / total).toFixed(1)}%`,
     longestStill: +longest.toFixed(0), medianSpeed: speeds[speeds.length >> 1]?.toFixed(2), p95: speeds[Math.floor(speeds.length * 0.95)]?.toFixed(2),
     msPerFrame: +(ms / secs / 60).toFixed(3), worstMs: +worst.toFixed(1), print });
+  console.log({ giftDistances: gifts.join(" "), builtBesideIt: `${atWork - far}/${atWork}` });
   if (clashes.size) console.log("clashes", Object.fromEntries(clashes));
   console.log("cues", cues, "\nmotions", pct(motions), "\nemotions", pct(moods), "\nicons", pct(icons));
   if (maxStep > 0.4 || wet || overlaps) process.exitCode = 1;

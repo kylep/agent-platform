@@ -8,6 +8,7 @@ import type { Icon } from "../types";
 import { C, css } from "./palette";
 
 export const ATLAS_GRID = 8;
+const ATLAS_ROWS = 10;
 const CELL = 256;
 const INK_W = 6.4;
 
@@ -269,6 +270,34 @@ const mark: Partial<Record<Icon, Draw>> = {
     g.shape(circle(50, 50, 25), C.yellow, { w: 0, dx: -4, dy: -4 });
     g.glint(41, 40, 6, 4);
   },
+  gift: (g) => {
+    g.shape("M50 30 C36 34 18 30 18 17 C18 6 34 4 42 13 C47 18 49 24 50 30 Z", C.gold);
+    g.shape("M50 30 C64 34 82 30 82 17 C82 6 66 4 58 13 C53 18 51 24 50 30 Z", C.gold);
+    g.shape(box(13, 46, 74, 46, 6), C.red);
+    g.flat(box(41, 46, 18, 46, 0), C.gold);
+    g.shape(box(7, 28, 86, 20, 6), C.coral);
+    g.flat(box(41, 28, 18, 20, 0), C.yellow);
+    g.glint(20, 35, 6, 3, 0);
+  },
+  prize: (g) => {
+    g.shape("M27 22 H73 L93 45 L50 90 L7 45 Z", C.teal, { shade: 0 });
+    g.flat("M27 22 H73 L66 45 H34 Z", C.splash, 0.85);
+    g.flat("M7 45 L27 22 L34 45 Z", C.white, 0.35);
+    g.flat("M34 45 H66 L50 90 Z", C.white, 0.28);
+    g.flat("M66 45 H93 L50 90 Z", C.navy, 0.28);
+    g.line("M9 45 H91 M27 23 L34 45 L50 88 L66 45 L73 23", C.ink, 3.4, 0.55);
+    g.flat("M84 2 C85 12 88 15 98 16 C88 17 85 20 84 30 C83 20 80 17 70 16 C80 15 83 12 84 2 Z", C.gold);
+  },
+  party: (g) => {
+    g.shape("M8 92 L31 38 C38 34 66 60 63 69 Z", C.violet);
+    g.line("M20 66 L34 80 M27 49 L50 73", C.yellow, 6);
+    g.shape("M31 38 C38 30 71 62 63 69 C57 73 27 45 31 38 Z", C.plum, { shade: 0 });
+    g.line("M50 40 C44 28 60 26 54 10", C.pink, 6.5);
+    g.line("M62 52 C74 58 78 44 92 50", C.sky, 6.5);
+    g.flat(star(76, 24, 5, 14, 7, 3), C.gold);
+    g.flat(circle(34, 18, 5), C.red); g.flat(circle(92, 72, 5), C.green); g.flat(circle(76, 74, 4.4), C.orange);
+    g.flat(box(60, 3, 9, 9, 2), C.teal);
+  },
   flag: (g) => {
     g.shape("M27 14 C42 4 54 22 72 13 C78 10 84 12 86 14 V52 C72 60 56 44 42 52 C36 55 31 55 27 53 Z", C.red);
     g.shape(box(18, 8, 11, 86, 5), C.wood);
@@ -402,7 +431,8 @@ const built: Partial<Record<Icon, Draw>> = {
 
 export type Sprite =
   | "puff" | "glow" | "ring" | "rays" | "spark" | "star5" | "heartS" | "leafS" | "petal" | "rect" | "dot"
-  | "drop" | "crown" | "shard" | "rainbow" | "noteS" | "zed" | "flagQ" | "flagV" | "flagX" | "steam" | "streamer" | "swirl";
+  | "drop" | "crown" | "shard" | "rainbow" | "noteS" | "zed" | "flagQ" | "flagV" | "flagX" | "steam" | "streamer" | "swirl"
+  | "lantern" | "bird" | "shaft";
 
 const radial = (g: Pen, stops: [number, number][], r = 48) => {
   const f = g.c.createRadialGradient(50, 50, 0, 50, 50, r);
@@ -478,6 +508,36 @@ const sprites: Record<Sprite, Draw> = {
   flagV: (g) => g.line("M17 54 L41 77 L84 25", C.white, 18),
   flagX: (g) => g.line("M26 26 L74 74 M74 26 L26 74", C.white, 16),
   streamer: (g) => { g.line("M22 6 C64 14 64 26 42 34 C20 42 26 54 52 60 C78 66 76 80 46 94", C.white, 12); },
+  lantern: (g) => {
+    // A paper sky lantern in its own pool of light.
+    const f = g.c.createRadialGradient(50, 54, 6, 50, 54, 49);
+    f.addColorStop(0, css(C.amber, 0.75)); f.addColorStop(0.5, css(C.amber, 0.26)); f.addColorStop(1, css(C.amber, 0));
+    g.c.fillStyle = f; g.c.fillRect(0, 0, 100, 104);
+    const p = new Path2D("M35 73 C24 56 24 32 38 25 C46 22 54 22 62 25 C76 32 76 56 65 73 Z");
+    const h = g.c.createLinearGradient(0, 22, 0, 74);
+    h.addColorStop(0, css(C.clayLight)); h.addColorStop(0.55, css(C.amber)); h.addColorStop(1, css(C.lemon));
+    g.c.fillStyle = h; g.c.fill(p);
+    g.line("M44 24 C38 40 38 58 43 73 M56 24 C62 40 62 58 57 73", C.clay, 1.8, 0.4);
+    g.flat(circle(50, 66, 9, 7), C.white, 0.85);
+    g.flat(box(36, 71, 28, 5, 2.5), C.clay);
+  },
+  bird: (g) => {
+    g.flat("M50 60 C40 36 22 28 2 34 C20 38 32 50 42 68 Z M50 60 C60 36 78 28 98 34 C80 38 68 50 58 68 Z", C.white);
+    g.flat("M50 46 C57 52 58 64 54 72 L58 84 L50 80 L42 84 L46 72 C42 64 43 52 50 46 Z", C.white);
+    g.flat("M2 34 C10 31 16 31 22 33 C14 33 9 34 2 34 Z M98 34 C90 31 84 31 78 33 C86 33 91 34 98 34 Z", C.ink, 0.5);
+  },
+  shaft: (g) => {
+    for (const [w, a] of [[34, 0.16], [22, 0.22], [11, 0.4]]) {
+      const f = g.c.createLinearGradient(50 - w, 0, 50 + w, 0);
+      f.addColorStop(0, css(C.white, 0)); f.addColorStop(0.5, css(C.white, a)); f.addColorStop(1, css(C.white, 0));
+      g.c.fillStyle = f; g.c.fillRect(50 - w, 0, w * 2, 100);
+    }
+    g.c.globalCompositeOperation = "destination-in";
+    const f = g.c.createLinearGradient(0, 100, 0, 0);
+    f.addColorStop(0, css(C.white, 0)); f.addColorStop(0.08, css(C.white, 1)); f.addColorStop(0.4, css(C.white, 0.7)); f.addColorStop(1, css(C.white, 0));
+    g.c.fillStyle = f; g.c.fillRect(-10, -10, 120, 120);
+    g.c.globalCompositeOperation = "source-over";
+  },
   swirl: (g) => { g.line("M54 50 C54 44 44 44 43 52 C42 64 62 66 66 50 C70 30 42 22 30 40 C16 62 36 88 62 82", C.white, 8.5); },
 };
 
@@ -491,7 +551,8 @@ export const cell = (name: Icon | Sprite): number => INDEX.get(name) ?? INDEX.ge
 
 export function drawAtlas(): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = CELL * ATLAS_GRID;
+  canvas.width = CELL * ATLAS_GRID;
+  canvas.height = CELL * ATLAS_ROWS;
   const c = canvas.getContext("2d")!;
   const pen = new Pen(c);
   NAMES.forEach((name, i) => {
@@ -535,7 +596,7 @@ export const ATLAS_GLSL = /* glsl */ `
     vec2 inside = step(vec2(0.0), uv) * step(uv, vec2(1.0));
     vec2 q = clamp(uv, 0.01, 0.99);
     vec2 o = vec2(mod(cell, ${ATLAS_GRID}.0), floor(cell / ${ATLAS_GRID}.0));
-    vec4 s = texture2D(uAtlas, (o + q) / ${ATLAS_GRID}.0, bias) * inside.x * inside.y;
+    vec4 s = texture2D(uAtlas, (o + q) / vec2(${ATLAS_GRID}.0, ${ATLAS_ROWS}.0), bias) * inside.x * inside.y;
     vec3 c = s.rgb / max(s.a, 1e-3);
     c *= c * (c * 0.305306 + 0.682171) + 0.012523; // sRGB to linear, close enough
     return vec4(c, s.a);
@@ -548,7 +609,7 @@ export const ATLAS_GLSL = /* glsl */ `
       float t = float(i) * 0.7854;
       vec2 q = uv + vec2(cos(t), sin(t)) * r;
       vec2 inside = step(vec2(0.0), q) * step(q, vec2(1.0));
-      a += textureLod(uAtlas, (o + clamp(q, 0.02, 0.98)) / ${ATLAS_GRID}.0, 2.5).a * inside.x * inside.y;
+      a += textureLod(uAtlas, (o + clamp(q, 0.02, 0.98)) / vec2(${ATLAS_GRID}.0, ${ATLAS_ROWS}.0), 2.5).a * inside.x * inside.y;
     }
     return a * 0.125;
   }

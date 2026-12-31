@@ -22,6 +22,7 @@ export function opMotion(op: string, kind: string | null): Motion {
     case "drop": case "set_aside": case "keepsake": case "carry_to": return "place";
     case "place": case "repair": return "hammer";
     case "dismantle": return "chop";
+    case "give": return "place";
     case "plant": return "plant";
     case "harvest": return "pickup";
     case "use": case "visit": return kind === "bench" || kind === "shelter" ? "sit" : kind === "drying_rack" ? "place" : "look";
@@ -46,6 +47,7 @@ export function habitOf(now: string | null | undefined, role?: string | null): H
   const t = `${now ?? ""} ${now ? "" : role ?? ""}`.toLowerCase();
   if (!t.trim() || /asleep/.test(t)) return null;
   const table: [RegExp, Habit][] = [
+    [/^(building|helping|lending|a present|asking|meeting)/, { motions: ["look", "idle"], near: [] }],
     [/talking|meal/, { motions: ["talk", "idle"], near: [] }],
     [/rest|break|enjoy|sit/, { motions: ["sit"], near: ["bench", "shelter"] }],
     [/harvest/, { motions: ["pickup", "look"], near: ["garden_bed"] }],
@@ -131,6 +133,7 @@ export const REACTIONS: Record<string, Reaction> = {
   garden_ripe: { cue: "ripe", interest: 0.5, icon: "carrot" },
   shared_meal: { cue: "harvest", interest: 0.6, icon: "carrot", motion: "cheer", emotion: "happy", secs: 2 },
   guess_made: { cue: "guess", interest: 0.35, icon: "question", motion: "look", emotion: "curious", secs: 2.4 },
+  prize_taken: { cue: "prize", interest: 0.95, icon: "prize" },
   say: { cue: "talk", interest: 0.35, icon: "text", talk: true, secs: 2.8 },
   tell: { cue: "talk", interest: 0.45, icon: "text", talk: true, secs: 2.8 },
   chatter: { cue: "talk", interest: 0.35, icon: "text", talk: true, secs: 2.8 },

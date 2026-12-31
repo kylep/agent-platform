@@ -12,13 +12,13 @@ import type { Sprite } from "./icons";
 import { lin } from "./palette";
 import { HEIGHT_GLSL } from "./util";
 
-const MAX = 3072;
+const MAX = 4096;
 const STRIDE = 20;
 const DEAD = -1e6;
 
-export const MODE = { face: 0, flat: 1, tumble: 2, streak: 3 } as const;
+export const MODE = { face: 0, flat: 1, tumble: 2, streak: 3, drift: 4, flap: 5, shaft: 6 } as const;
 /** How size and opacity run over a lifetime. */
-export const ENV = { pop: 0, grow: 1, puff: 2, twinkle: 3, fade: 4 } as const;
+export const ENV = { pop: 0, grow: 1, puff: 2, twinkle: 3, fade: 4, hold: 5 } as const;
 
 const vertex = /* glsl */ `
   uniform float uTime;
@@ -32,6 +32,7 @@ const vertex = /* glsl */ `
   varying vec4 vTint;
   varying float vAdd;
   varying float vCell;
+  varying float vRise;
 
   float back(float t) { float q = clamp(t, 0.0, 1.0) - 1.0; return 1.0 + 2.9 * q * q * q + 1.9 * q * q; }
 
@@ -52,11 +53,15 @@ const vertex = /* glsl */ `
     else if (env < 1.5) { s = mix(i2.x, i2.y, 1.0 - pow(1.0 - u, 3.2)); a = 1.0 - smoothstep(0.25, 1.0, u); }
     else if (env < 2.5) { s = mix(i2.x, i2.y, 1.0 - pow(1.0 - u, 3.0)) * (1.0 - smoothstep(0.38, 1.0, u)); }
     else if (env < 3.5) { s = i2.x * sin(3.14159 * pow(u, 0.6)) * (0.8 + 0.2 * sin(age * 26.0 + i3.y * 9.0)); }
-    else { s = mix(i2.x, i2.y, u); a = smoothstep(0.0, 0.16, u) * (1.0 - smoothstep(0.45, 1.0, u)); }
+    else if (env < 4.5) { s = mix(i2.x, i2.y, u); a = smoothstep(0.0, 0.16, u) * (1.0 - smoothstep(0.45, 1.0, u)); }
+    else { s = mix(i2.x, i2.y, u) * back(age / 0.3) * (1.0 - smoothstep(0.93, 1.0, u)); }
 
     // Far away, particles stop shrinking so the moment still reads.
     float dist = distance(cameraPosition, p);
     s *= clamp(dist / 20.0, 1.0, 2.6);
+    // Nothing may drift across the lens and fill the screen.
+    a *= mode > 3.5 && mode < 4.5 ? smoothstep(4.5, 7.5, dist) : smoothstep(1.5, 4.0, dist);
+    if (a <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
 
     float rot = i3.y + i3.z * age;
     float light = 1.0;
@@ -68,9 +73,15 @@ const vertex = /* glsl */ `
       p.z += cos(age * 2.1 + i3.y * 5.0) * 0.22 * swing;
       p.y = max(p.y, floorY + 0.05);
     }
+    if (mode > 3.5 && mode < 4.5) {
+      p.x += sin(age * 0.7 + i3.y * 40.0) * 0.4;
+      p.z += cos(age * 0.55 + i3.y * 31.0) * 0.4;
+      rot = i3.y + sin(age * 1.1 + i3.y * 50.0) * 0.1;
+    }
     vec2 c = position.xy;
     vUv = vec2(c.x + 0.5, 0.5 - c.y);
     vCell = i3.x;
+    vRise = 9.0;
     vec4 clip;
     if (mode > 0.5 && mode < 1.5) {
       float cr = cos(rot), sr = sin(rot);
@@ -81,14 +92,23 @@ const vertex = /* glsl */ `
     } else {
       vec4 mv = viewMatrix * vec4(p, 1.0);
       vec2 o = c * s;
-      if (mode > 2.5) {
+      if (mode > 5.5) {
+        // Stands on its spot, along the world's up.
+        vec2 d = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xy + vec2(0.0, 1e-4));
+        o.y = (c.y + 0.5) * s * 3.6;
+        o = vec2(o.x * d.y + o.y * d.x, -o.x * d.x + o.y * d.y);
+      } else if (mode > 2.5 && mode < 3.5) {
         vec2 d = (viewMatrix * vec4(vel, 0.0)).xy;
         float sp = length(d);
         d = sp > 0.001 ? d / sp : vec2(0.0, 1.0);
         o.y *= 1.0 + min(sp * 0.12, 1.4);
         o = vec2(o.x * d.y + o.y * d.x, -o.x * d.x + o.y * d.y);
       } else {
-        if (mode > 1.5) {
+        if (mode > 4.5) {
+          // Wing beats in bursts, with a glide between.
+          float beat = sin(age * 13.0 + i3.y * 30.0) * smoothstep(-0.5, 0.2, sin(age * 1.7 + i3.y * 20.0));
+          o.y = (c.y + abs(c.x) * beat * 0.9) * s;
+        } else if (mode > 1.5 && mode < 2.5) {
           float f = cos(age * (6.0 + fract(i3.y * 3.7) * 5.0) + i3.y * 11.0);
           o.x *= abs(f) * 0.86 + 0.14;
           light = 0.92 + 0.16 * f;
@@ -97,10 +117,12 @@ const vertex = /* glsl */ `
         o = vec2(o.x * cr - o.y * sr, o.x * sr + o.y * cr);
       }
       mv.xy += o;
+      // Light fades out as it nears the ground instead of being cut off by it.
+      if (env > 3.5 && env < 4.5 && mode < 0.5) vRise = p.y + o.x * viewMatrix[1][0] + o.y * viewMatrix[1][1] - floorY;
       clip = projectionMatrix * mv;
       // Test depth a little nearer than drawn: soft shapes do not get sliced
       // by the ground. Rays and rainbows stay behind the thing they frame.
-      mv.z += env > 3.5 ? -0.6 : 0.2 + 0.55 * s;
+      mv.z += env > 3.5 && env < 4.5 ? -0.6 : 0.2 + 0.55 * s;
       vec4 near = projectionMatrix * mv;
       clip.z = near.z / near.w * clip.w;
     }
@@ -116,9 +138,10 @@ const fragment = /* glsl */ `
   varying vec4 vTint;
   varying float vAdd;
   varying float vCell;
+  varying float vRise;
   void main() {
     vec4 t = atlas(floor(vCell + 0.5), vUv, -0.4);
-    float a = t.a * vTint.a;
+    float a = t.a * vTint.a * smoothstep(0.0, 1.1, vRise);
     gl_FragColor = vec4(t.rgb * vTint.rgb, a);
     #include <colorspace_fragment>
     gl_FragColor = vec4(gl_FragColor.rgb * a, a * (1.0 - vAdd));
