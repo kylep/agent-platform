@@ -101,7 +101,7 @@ export function createDirector(sight: Sight = () => 1, home = { x: 0, z: 2 }): D
       let faces = 0;
       for (const a of seen) faces += Math.cos(yaw - a.heading) / seen.length;
       // Three-quarter views flatter a face more than looking it straight in the eye.
-      const total = v * 4 + Math.min(faces, .8) * 1.5 + Math.cos(yaw) * .45 - Math.abs(Math.sin(yaw - now.yaw)) * .2;
+      const total = v * 5 + Math.min(faces, .8) * 1.5 + Math.cos(yaw) * .45 - Math.abs(Math.sin(yaw - now.yaw)) * .2;
       if (total > score) { score = total; best = yaw; }
     }
     // Take the short way round from where the camera is.
@@ -196,7 +196,7 @@ export function createDirector(sight: Sight = () => 1, home = { x: 0, z: 2 }): D
     // Something came between us: find a new angle, as a cut, once it is clearly not passing by.
     const flat = Math.cos(now.pitch) * now.distance;
     const open = sight({ x: now.x + Math.sin(now.yaw) * flat, y: now.y + Math.sin(now.pitch) * now.distance, z: now.z + Math.cos(now.yaw) * flat }, now);
-    blockedFor = open < .55 ? blockedFor + dt : 0;
+    blockedFor = open < .3 ? blockedFor + dt : 0;
     if (blockedFor > .35 && t > .8) {
       blockedFor = -1.5;
       s.x = tx; s.z = tz;
