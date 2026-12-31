@@ -278,3 +278,14 @@ def test_a_new_site_and_a_step_say_where_they_are_and_nothing_private():
                        ({"op": "visit", "target": "kai"}, None), ({"op": "say", "target": "a secret"}, None),
                        ({"op": "carry_to", "target": f"{oid}>dock"}, oid), ({"op": "rest", "target": None}, None)):
         assert w.step_target(step) == want
+
+
+def test_a_helper_who_fits_the_last_piece_does_not_take_the_credit():
+    w = village()
+    obj = w.new_object("kai", "A tiny well", "look", ["wood"], 1, 25, 25)
+    w.new_piece("wood", 25, 25, "carry:pai")
+    w.actors["pai"].update(x=25, y=25)
+    edit(w, "pai", steps({"op": "place", "target": obj["id"]}))
+    ready = next(e for e in run(w, 5) if e.kind == "object_first_ready")
+    assert ready.public_text == "A tiny well is ready: Kai built it with Pai" and ready.data["owner"] == "kai"
+    assert w.session["show"]["tally"]["kai"]["built"] == 1 and "built" not in w.session["show"]["tally"]["pai"]

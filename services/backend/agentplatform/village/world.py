@@ -591,7 +591,7 @@ class World:
         helpers = [self.name(h) for h in (proj or {}).get("helpers") or [] if h != obj["owner"]]
         by = self.name(obj["owner"]) if obj["owner"] else "everyone"
         obj["history"].append(f"Built by {by} {self.near_name(obj['x'], obj['y'])}.")
-        thanks = f", with help from {' and '.join(helpers)}" if helpers and obj["owner"] else ""
+        thanks = f": {by} built it with {' and '.join(helpers)}" if helpers and obj["owner"] else ""
         if proj:
             proj["state"] = "done"
         if obj["kind"] == "footbridge":

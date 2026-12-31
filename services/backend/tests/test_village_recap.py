@@ -546,3 +546,12 @@ async def test_events_stay_while_a_closed_sessions_recap_is_missing(sf, monkeypa
         await s.commit()
     out = await VillagePruner(sf, now=lambda: NOW).prune_once()
     assert out["recaps"] == 0 and out["events"] == 0
+
+
+def test_a_build_is_credited_to_its_owner_not_to_whoever_fitted_the_last_piece():
+    events = [_ev(1, 1, "object_first_ready", "pai", "A tiny well is ready", {"object": "o1", "owner": "kai"}),
+              _ev(2, 2, "object_first_ready", "olu", "A lantern tower is ready", {"object": "o2", "owner": None})]
+    h = R.highlights(events, [])
+    assert [b["actor"] for b in h["built"]] == ["kai", None]
+    assert h["by_character"] == {"kai": {"built": 1, "placed": 0, "said": 0}}
+    assert R.headline(h, {"kai": "Kai"}).startswith("Kai built") and "Everyone built" in R.headline(h, {})

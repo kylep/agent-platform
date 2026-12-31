@@ -37,7 +37,7 @@ WAIT_PATIENCE = secs(45)          # hands stand still for a neighbour this long
 SWAP_WINDOW = secs(300)
 NUDGE_EVERY = secs(120)
 CHEER_EVERY = secs(10)
-TOOL_MEND_AT = 8                  # of materials.TOOL_BREAK (12)
+TOOL_MEND_AT = 6                  # of materials.TOOL_BREAK (12)
 SPACING = 2                       # tiles between two objects
 SPREAD_RADIUS = 14
 TOUR_RADIUS = 16
@@ -517,8 +517,8 @@ def system(w) -> None:
             obj = w.objects.get(d.get("object"))
             if obj is not None and obj["id"] not in s["built"]:
                 s["built"].append(obj["id"])
-                if player:
-                    _bump(w, who, "built")
+                if obj["owner"]:              # its maker's, whoever fitted the last piece
+                    _bump(w, obj["owner"], "built")
                 _react(w, obj)
         elif not player:
             continue
