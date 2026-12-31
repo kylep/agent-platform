@@ -1960,3 +1960,19 @@ a.relay-action { color: var(--ds-link); }
 .village-glossary-row dt { font-weight: 600; }
 .village-glossary-row dd { margin: 0; color: var(--ds-text-muted); }
 @media (max-width: 560px) { .village-glossary-row { grid-template-columns: 1fr; gap: 2px; } }
+
+/* The village film: the scene fills the page, with a small bar that fades in. */
+.village-film { position: fixed; inset: 0; z-index: 40; overflow: hidden; background: var(--ds-canvas); }
+.village-film canvas { display: block; width: 100%; height: 100%; }
+.village-film-bar {
+  position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; border-radius: 999px; background: color-mix(in srgb, var(--ds-surface) 78%, transparent);
+  opacity: 0; transition: opacity 200ms;
+}
+.village-film:hover .village-film-bar, .village-film-bar:focus-within { opacity: 1; }
+.village-film-bar a { color: var(--ds-text); text-decoration: none; padding: 0 6px; font-size: 18px; }
+.village-film-live { color: var(--ds-success); font-size: 13px; font-weight: 600; }
+.village-film-note {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; padding: 10px 18px;
+  border-radius: 999px; background: color-mix(in srgb, var(--ds-surface) 88%, transparent); color: var(--ds-text);
+}

@@ -1,0 +1,127 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { Button } from "@ap/ui/button";
+import { api } from "../api";
+import { useTitle } from "../lib/title";
+import { isRunning, openFeed } from "../village3d/feed";
+import { createReplay, createSim, type RawEvent, type RawFrame, type RawReplay, type RawState } from "../village3d/sim";
+import type { VillageScene as Scene } from "../village3d/scene";
+
+// The village as a film: one full-screen 3D scene, no reading needed. While the
+// characters play it shows them live; otherwise it replays their last session.
+// Details, plans and the event list are on the Details page.
+
+const PLAYERS = [
+  { id: "pai", name: "Pai", face: "🐢" },
+  { id: "kai", name: "Kai", face: "🦊" },
+  { id: "olu", name: "Olu", face: "🐝" },
+];
+
+type Mode = "loading" | "live" | "replay" | "resting" | "unavailable" | "signed-out";
+
+export default function VillageScene() {
+  useTitle("Village");
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const scene = useRef<Scene | null>(null);
+  const [mode, setMode] = useState<Mode>("loading");
+  const [following, setFollowing] = useState<string | null>(null);
+  const [sound, setSound] = useState(false);
+
+  const follow = useCallback((id: string | null) => {
+    setFollowing(id);
+    scene.current?.follow(id);
+  }, []);
+
+  useEffect(() => {
+    const el = canvas.current!;
+    let stop = false;
+    let feed: { close(): void } | null = null;
+
+    (async () => {
+      const first = await api<RawState & { terrain: string[]; session: { state: string } | null }>("/api/village/state");
+      const { createVillageScene } = await import("../village3d/scene");
+      if (stop) return;
+      const made = await createVillageScene(el, first.terrain);
+      if (stop) { made.dispose(); return; }
+      scene.current = made;
+      made.onPick(follow);
+
+      const sim = createSim(first.terrain);
+      let showing: "live" | "replay" | null = null;
+      const showLive = () => {
+        if (showing === "live") return;
+        showing = "live";
+        made.play((now) => sim.sample(now));
+        setMode("live");
+      };
+      const showReplay = async () => {
+        if (showing === "replay") return;
+        showing = "replay";
+        try {
+          const recap = await api<{ last_closed: { session_id: string } | null }>("/api/village/recap");
+          const id = recap.last_closed?.session_id;
+          if (!id) throw new Error("nothing recorded yet");
+          const replay = createReplay(first.terrain, await api<RawReplay>(`/api/village/replay/${id}`));
+          if (stop || showing !== "replay") return;
+          made.play((now) => replay.sample(now));
+          setMode("replay");
+        } catch {
+          if (stop || showing !== "replay") return;
+          made.play((now) => sim.sample(now));   // nothing to replay: the village at rest
+          setMode("resting");
+        }
+      };
+
+      feed = openFeed({
+        onState: (s) => sim.loadState(s as RawState),
+        onFrame: (f) => sim.onFrame(f as RawFrame),
+        onEvent: (e) => sim.onEvent(e as RawEvent),
+        onSession: (s) => {
+          if (s) sim.onSession(s as never);
+          if (isRunning(s)) showLive(); else void showReplay();
+        },
+        onStatus: (s) => { if (s === "signed-out") setMode("signed-out"); },
+      });
+    })().catch(() => { if (!stop) setMode("unavailable"); });
+
+    return () => {
+      stop = true;
+      feed?.close();
+      scene.current?.dispose();
+      scene.current = null;
+    };
+  }, [follow]);
+
+  const toggleSound = () => {
+    scene.current?.setSound(!sound);
+    setSound(!sound);
+  };
+
+  return (
+    <div className="village-film">
+      <h1 className="sr-only">Village</h1>
+      <canvas ref={canvas} role="img" aria-label="The village, seen by a camera that follows the characters" />
+      {mode === "loading" && <p className="village-film-note" role="status">Waking the village…</p>}
+      {mode === "unavailable" && (
+        <p className="village-film-note" role="alert">
+          The 3D village could not start. <Link to="/village/details">Open the details page</Link>
+        </p>
+      )}
+      {mode === "signed-out" && (
+        <p className="village-film-note" role="alert">You are signed out. <Link to="/login">Sign in again</Link></p>
+      )}
+      <div className="village-film-bar">
+        <Link to="/" aria-label="Back to the console" title="Back">←</Link>
+        {mode === "live" && <span className="village-film-live">Live</span>}
+        {PLAYERS.map((p) => (
+          <Button key={p.id} size="sm" variant={following === p.id ? "primary" : "secondary"}
+                  aria-pressed={following === p.id} aria-label={`Follow ${p.name}`} title={p.name}
+                  onClick={() => follow(following === p.id ? null : p.id)}>{p.face}</Button>
+        ))}
+        <Button size="sm" variant="secondary" aria-pressed={sound} aria-label={sound ? "Sound on" : "Sound off"}
+                onClick={toggleSound}>{sound ? "🔊" : "🔇"}</Button>
+        <Link to="/village/details" aria-label="Details" title="Details">⋯</Link>
+      </div>
+    </div>
+  );
+}
