@@ -22,7 +22,11 @@ and delete is tool-only, and only Kyle may write `provenance:
 kyle_confirmed`, so a direct record call, an API key or Kai's own credential
 can't bypass the guard. A delete also removes the deleted versions from the
 surviving belief's storage history and drops every other pending Judgment
-confirmation, since those quote record text.
+confirmation, since those quote record text. A dispatch already waiting
+on that delete is refused and needs a fresh confirmation. Confirming feedback
+names Kai's private `interpretation` as restricted and never quotes it.
+`tests/test_judgment_review_actions.py` holds each action and each refusal over
+the real routes, with Kai's tool on a minted credential.
 
 **Upgrading the live App (ENG-8, ENG-10).** These rules, `feedback.shared_as`
 and the new views were published to the live App as its approved version 2

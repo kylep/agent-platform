@@ -193,6 +193,10 @@ async def dispatch(session, intent_id: str, digest: str) -> dict:
     async with lock:
         intent = await session.get(AppDataPageIntent, intent_id, with_for_update=True,
                                    populate_existing=True)
+        if intent is None:
+            # A Judgment delete that held the lock first dropped every other
+            # pending confirmation.
+            raise _refuse("the confirmation was withdrawn")
         if _digest(_frozen_payload(intent)) != intent.payload_digest:
             raise _refuse("the frozen intent changed")
         prior = (await session.execute(select(AppDataPageReceipt).where(
