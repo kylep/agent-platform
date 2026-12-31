@@ -7,11 +7,16 @@ Order of preference each time an actor is free:
   2. the first habit whose `when` holds
   3. rest, or walk to the character being waited on
 """
+import logging
+import re
+
 from . import habits as H
 from . import hands
 from . import lively
 from .contract import LIMITS, MATERIALS, STEP_OPS, CommandResult, Step
 from .materials import MATERIAL_SET, secs
+
+log = logging.getLogger("village.tasks")
 
 RETRY_TICKS = secs(5)
 HABIT_COOL_TICKS = secs(10)      # a habit that could not run is not tried again for this long
@@ -166,14 +171,42 @@ def _normalize_all(w, a, raws, taken: set[str]) -> tuple[list[dict] | None, str 
     return out, None
 
 
+# Step ids the engine makes: sq<tick>.. (the closing walk), vi<n> / ai<n> / hi<n>
+# (invitation visits). A planner may not hold one, or the engine's own step would
+# meet it later.
+_ENGINE_ID = re.compile(r"sq\d|[vah]i\d")
+
+
 def _fresh_ids(a: dict, raws: list[dict], taken: set[str]) -> list[dict]:
     """A planner that reuses an old step id (Olu lost 5 whole edits to one on
-    2026-12-31) gets a new id for that step, and its own deps follow it."""
-    new = {r["id"]: "" for r in raws if r.get("id") in taken}
-    for old in new:
+    2026-12-31), or picks one shaped like the engine's, gets a new id for that
+    step, and its own deps follow it."""
+    ids = {r["id"] for r in raws if r.get("id")}
+    new: dict[str, str] = {}
+    for old in sorted(i for i in ids if i in taken or _ENGINE_ID.match(i)):
         new[old] = _new_id(a)
+        while new[old] in ids:
+            new[old] = _new_id(a)
     return [{**r, "id": new.get(r.get("id"), r.get("id")) or "",
              "deps": [new.get(d, d) for d in r.get("deps") or []]} for r in raws] if new else raws
+
+
+def _engine_steps(w, a: dict, raws: list[dict]) -> list[dict]:
+    """The engine's own steps, ready to insert. An id a planner already holds (an
+    old snapshot's) gets a suffix, so the prefix keeps its meaning; a step that
+    can't be made is logged and left out."""
+    taken, out = {s["id"] for s in a["queue"]} | set(a["finished"]), []
+    for raw in raws:
+        sid = raw["id"]
+        while sid in taken:
+            sid += "x"
+        step, why = normalize(w, a, {**raw, "id": sid})
+        if step is None:
+            log.error("village: engine step %s for %s was not made: %s", raw["id"], a["id"], why)
+            continue
+        taken.add(sid)
+        out.append(step)
+    return out
 
 
 def edit_queue(w, a: dict, args: dict) -> CommandResult:
@@ -297,20 +330,25 @@ def _drop_plan(w, a: dict, op: dict):
     return True, None, {"_queue": bool(gone), "removed": [s["id"] for s in gone]}
 
 
-def next_up(w, a: dict, raw: dict) -> None:
-    """One step right after what the hands are doing now (a visit someone waits for)."""
-    new, _ = _normalize_all(w, a, [raw], {s["id"] for s in a["queue"]} | set(a["finished"]))
-    at = next((i + 1 for i, s in enumerate(a["queue"]) if s["state"] == "active"), 0)
-    a["queue"][at:at] = new or []
+def next_up(w, a: dict, raw: dict, last: bool = False) -> str | None:
+    """One engine step right after what the hands are doing now (a visit someone
+    waits for), or at the end of the list with `last`. Returns the id it got, or None when it could not be added."""
+    new = _engine_steps(w, a, [raw]) if len(a["queue"]) < QUEUE_CAP else []
+    if not new:
+        return None
+    at = len(a["queue"]) if last else next(
+        (i + 1 for i, s in enumerate(a["queue"]) if s["state"] == "active"), 0)
+    a["queue"][at:at] = new
     a["queue_version"] += 1
+    return new[0]["id"]
 
 
 def prepend(w, a: dict, raws: list[dict]) -> None:
     """Put steps at the front of the list (system closing commands)."""
-    new, _ = _normalize_all(w, a, raws, {s["id"] for s in a["queue"]} | set(a["finished"]))
+    new = _engine_steps(w, a, raws)
     _requeue_active(w, a)
     a["gathered"] = False
-    a["queue"][0:0] = new or []
+    a["queue"][0:0] = new
     a["habit_steps"], a["habit"] = [], None
     a["queue_version"] += 1
 
