@@ -11,7 +11,7 @@ from . import objects as objects_unit
 from . import residents, selfevo, social, tasks, weather
 from .contract import LIMITS, MAP_H, MAP_W, TICK_HZ, VIEW_RADIUS, Event
 from .mapdata import LANDMARKS, cheb
-from .materials import WORK
+from .materials import COLOURS, FACINGS, GARDEN_RIPE_TICKS, POND_CYCLE, WEAR_BROKEN, WORK, actor_load
 
 FINISHED = ("done", "failed", "skipped")
 STEP_FIELDS = ("op", "id", "target", "say", "deps", "needs", "big", "guess", "decor")
@@ -215,7 +215,7 @@ class EngineView:
 PUBLIC_STEPS = 5
 
 
-def _public_actor(a: dict) -> dict[str, Any]:
+def _public_actor(a: dict, pieces: dict) -> dict[str, Any]:
     queue = [s for s in a.get("queue") or [] if s.get("state") not in FINISHED]
     blocked = next((s.get("blocked_reason") for s in queue if s.get("state") == "blocked"), None)
     return {"id": a["id"], "name": a.get("name"), "kind": a.get("kind"), "x": a["x"], "y": a["y"],
@@ -225,28 +225,64 @@ def _public_actor(a: dict) -> dict[str, Any]:
                       for s in queue[:PUBLIC_STEPS]],
             "blocked_reason": blocked, "planner": a.get("planner"),
             "thinking": a.get("planner") in ("thinking", "thinking_slowly"), "owner": a.get("owner"),
-            "wish": (a.get("wish") or {}).get("text")}
+            "wish": (a.get("wish") or {}).get("text"), "role": a.get("role"),
+            **actor_load(a, pieces)}
+
+
+def _public_decor(options: list[str] | None) -> dict[str, str | None]:
+    """Facing and colour only: carved `name:` text is the player's own words."""
+    menu = dict(o.split(":", 1) for o in options or [] if isinstance(o, str) and ":" in o)
+    return {"facing": menu.get("facing") if menu.get("facing") in FACINGS else None,
+            "colour": menu.get("colour") if menu.get("colour") in COLOURS else None}
+
+
+def _public_object(o: dict) -> dict[str, Any]:
+    slots, wear = o.get("slots") or [], o.get("wear") or 0
+    crop, rack = o.get("crop") or {}, o.get("rack") or {}
+    ripe_at, load = crop.get("ripe_at"), len(rack.get("pieces") or [])
+    return {"id": o["id"], "kind": o.get("kind"), "name": o.get("caption"), "x": o["x"], "y": o["y"],
+            "ready": bool(o.get("ready")), "owner": o.get("owner"),
+            "filled": sum(1 for s in slots if s.get("piece")), "size": len(slots),
+            "slots": [{"m": s.get("m"), "filled": bool(s.get("piece"))} for s in slots],
+            "wear": wear, "cracked": bool(o.get("cracked")), "broken": wear >= WEAR_BROKEN,
+            "decor": _public_decor(o.get("decor")),
+            # the world keeps only ripe_at; every crop takes the same time to grow
+            "crop": None if ripe_at is None else {"ripe_at": ripe_at,
+                                                  "planted_at": ripe_at - GARDEN_RIPE_TICKS},
+            "rack": {"load": load, "done_at": rack.get("done_at")} if load else None,
+            "moving": bool(o.get("moving") or o.get("carried_by"))}
+
+
+def _loose(pieces: dict) -> list[dict[str, Any]]:
+    out = []
+    for pid, p in sorted(pieces.items()):
+        kind, _, xy = (p.get("loc") or "").partition(":")
+        if kind == "tile":
+            x, y = xy.split(",")
+            out.append({"id": pid, "m": p.get("m"), "x": int(x), "y": int(y),
+                        "wet": bool(p.get("wet")), "aside": p.get("aside")})
+    return out
 
 
 def public_view(state: dict[str, Any]) -> dict[str, Any]:
     """A World snapshot (`to_snapshot()`) as the Live page reads it. Only the
     fields named here leave; goals, habits, sections and notes never do."""
-    actors = state.get("actors") or {}
-    chars = [_public_actor(a) for _, a in sorted(actors.items()) if a.get("kind") == "character"]
-    residents = [_public_actor(a) for _, a in sorted(actors.items()) if a.get("kind") != "character"]
-    objects = [{"id": o["id"], "kind": o.get("kind"), "name": o.get("caption"), "x": o["x"], "y": o["y"],
-                "ready": bool(o.get("ready")), "owner": o.get("owner"),
-                "filled": sum(1 for s in o.get("slots") or [] if s.get("piece")),
-                "size": len(o.get("slots") or [])}
-               for _, o in sorted((state.get("objects") or {}).items())]
+    actors, pieces = state.get("actors") or {}, state.get("pieces") or {}
+    chars = [_public_actor(a, pieces) for _, a in sorted(actors.items()) if a.get("kind") == "character"]
+    residents = [_public_actor(a, pieces) for _, a in sorted(actors.items()) if a.get("kind") != "character"]
+    objects = [_public_object(o) for _, o in sorted((state.get("objects") or {}).items())]
     sources = [{"id": s["id"], "kind": s.get("kind"), "material": s.get("m"), "x": s["x"], "y": s["y"],
                 "amount": s.get("amount")}
                for _, s in sorted((state.get("sources") or {}).items())]
     projects = [{"id": p["id"], "owner": p.get("owner"), "caption": p.get("caption"),
                  "state": p.get("state"), "object_id": p.get("object_id")}
                 for _, p in sorted((state.get("projects") or {}).items())]
-    rain = state.get("rain") or {}
+    rain, pond = state.get("rain") or {}, state.get("pond")
     return {"tick": state.get("tick"), "map": {"w": MAP_W, "h": MAP_H}, "characters": chars,
             "residents": residents, "objects": objects, "sources": sources, "projects": projects,
             "weather": {"raining": bool(rain.get("raining")), "wetness": rain.get("wetness", 0)},
+            "loose": _loose(pieces), "paths": [list(t) for t in state.get("paths") or []],
+            "bridge": [list(t) for t in state.get("bridge") or []],
+            "pond": {"level": POND_CYCLE[(pond.get("idx") or 0) % len(POND_CYCLE)]} if pond else None,
+            "broken_tools": sorted(k for k, t in (state.get("tools") or {}).items() if t.get("broken")),
             "places": {k: list(v) for k, v in sorted(LANDMARKS.items())}}

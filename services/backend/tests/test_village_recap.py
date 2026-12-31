@@ -188,6 +188,38 @@ def test_frames_are_sampled_but_keep_both_ends():
     assert ticks == sorted(ticks)
 
 
+def test_the_replay_plays_pickups_drops_and_slots_without_captions():
+    before, after = _states()
+    events = [_ev(1, 1, "pickup", "pai", "Pai picked up wood",
+                  {"material": "wood", "from": "tree1", "piece": "p1", "note": NOTE}),
+              _ev(2, 2, "drop", "pai", "Pai put down 1 piece(s)",
+                  {"pieces": ["p1"], "materials": ["wood"], "x": 3, "y": 4, "claim": NOTE}),
+              _ev(3, 3, "piece_placed", "pai", "Pai fitted wood into the bench",
+                  {"object": "o1", "slot": 2, "material": "wood"}),
+              _ev(4, 4, "say", "pai", "Hi.", {"from": NOTE, "piece": NOTE, "slot": NOTE})]
+    rep = R.build_replay(_session(), events, [_snap(0, "open", before), _snap(900, "close", after)], [])
+    pick, drop, placed, say = rep["events"]
+    assert pick["data"] == {"material": "wood", "from": "tree1", "piece": "p1"}
+    assert drop["data"] == {"pieces": ["p1"], "materials": ["wood"], "x": 3, "y": 4}
+    assert pick["public_text"] is None and drop["public_text"] is None
+    assert placed["data"] == {"object": "o1", "slot": 2, "material": "wood"}
+    assert placed["public_text"] == "Pai fitted wood into the bench"
+    assert say["data"] == {} and NOTE not in repr(rep)
+
+
+def test_replay_frames_carry_loads_and_full_objects():
+    before, after = _states(close_objs=[{**_obj("o1"), "slots": [{"m": "wood", "piece": "p1"}]}])
+    after["pieces"] = {"p2": {"id": "p2", "m": "stone", "loc": "carry:pai"}}
+    after["actors"]["pai"]["carry"] = ["p2"]
+    slim = {"frame": {"characters": [{"id": "pai", "x": 1, "y": 1}], "objects": [{"id": "o1"}]}}
+    rep = R.build_replay(_session(), [], [_snap(0, "open", before), _snap(5, "replay", slim),
+                                          _snap(900, "close", after)], [])
+    pai = next(c for c in rep["frames"][-1]["characters"] if c["id"] == "pai")
+    assert pai["carry"] == ["stone"] and pai["cart"] is False
+    assert rep["frames"][-1]["objects"][0]["slots"] == [{"m": "wood", "filled": True}]
+    assert "carry" not in rep["frames"][1]["characters"][0]       # saved before the field existed
+
+
 # --- the routes -------------------------------------------------------------------------
 
 async def _seed(sf):

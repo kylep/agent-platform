@@ -109,3 +109,73 @@ async def test_private_text_never_leaves_its_owner(sf, producer, seed_agent, adm
     leaks = [p[:200] for p in public if token in p]
     assert leaks == []
     assert [s[:200] for s in seen_by_kai if token in s] == []
+
+
+def test_the_spectator_fields_are_an_exact_allowlist():
+    """Every key a spectator can see is listed here, so a new one is a decision."""
+    from agentplatform.api import village as api
+    from agentplatform.village.glue import install_world
+    from agentplatform.village.world import new_world
+    token = "PRIV-SPECTATOR-3307"
+    w = new_world({"players": ["pai"]})
+    install_world(w)
+    for _ in range(4):
+        w.step()
+    a = w.actors["pai"]
+    a.update(section=token, goals=[token], habits=[{"say": token}], tomorrow={"away_note": token})
+    w.actors["tessa"].update(look=token, habits=[{"say": token}])
+    ok, _, made = w.start_project(a, {"materials": ["wood"], "function": "grow", "size": 2,
+                                      "caption": "a bed"})
+    assert ok
+    o = w.objects[made["object_id"]]
+    w.new_piece("wood", 0, 0, loc=f"slot:{o['id']}:0")
+    loose = w.new_piece("clay", 5, 6)
+    w.pieces[loose].update(aside="pai", secret=token)
+    w.new_piece("reeds", 0, 0, loc=f"rack:{o['id']}")
+    w.new_piece("stone", 0, 0, loc="carry:pai")
+    o["rack"]["done_at"] = 400
+    o.update(wear=10, cracked=True, carried_by="pai", history=[token], built_decor=[token],
+             keepsakes=[{"by": "pai", "sentence": token}], secret=token,
+             decor=["facing:east", "colour:red", f"name:{token}"],
+             crop={"ripe_at": 2000, "announced": False, "secret": token})
+    w.build_path(9, 9)
+    w._set_overlays([[30, 6]], w.path_list)
+    w.tools["saw"]["broken"] = True
+    w.ext["secret"] = token
+    st = api._public_state(w.to_snapshot())
+    assert token not in repr(st)
+
+    assert set(st) == {"tick", "map", "characters", "residents", "objects", "projects", "sources",
+                       "weather", "places", "loose", "paths", "bridge", "pond", "broken_tools"}
+    (obj,) = st["objects"]
+    assert obj == {"id": o["id"], "kind": "garden_bed", "name": "a bed", "x": o["x"], "y": o["y"],
+                   "ready": False, "owner": "pai", "filled": 1, "size": 2,
+                   "slots": [{"m": "wood", "filled": True}, {"m": "wood", "filled": False}],
+                   "wear": 10, "cracked": True, "broken": True,
+                   "decor": {"facing": "east", "colour": "red"},
+                   "crop": {"ripe_at": 2000, "planted_at": 80},
+                   "rack": {"load": 1, "done_at": 400}, "moving": True}
+    assert st["loose"] == [{"id": loose, "m": "clay", "x": 5, "y": 6, "wet": True, "aside": "pai"}]
+    assert st["paths"] == [[9, 9]] and st["bridge"] == [[30, 6]]
+    assert st["pond"] == {"level": 1} and st["broken_tools"] == ["saw"]
+    keys = {"id", "name", "kind", "x", "y", "now", "say", "steps", "blocked_reason", "planner",
+            "thinking", "owner", "wish", "role", "carry", "cart"}
+    assert all(set(c) == keys for c in st["characters"] + st["residents"])
+    assert st["characters"][0]["carry"] == ["stone"]
+    assert next(r["role"] for r in st["residents"] if r["id"] == "tessa") == "stone_hauler"
+    assert api._scrub(st) == st                       # no new name collides with PRIVATE_KEYS
+
+
+def test_an_old_snapshot_without_the_new_fields_still_reads():
+    from agentplatform.api import village as api
+    st = api._public_state({"tick": 1, "actors": {"pai": {"id": "pai", "kind": "character",
+                                                           "x": 1, "y": 2}},
+                            "objects": {"o1": {"id": "o1", "x": 1, "y": 1,
+                                               "slots": [{"piece": "p1"}]}}})
+    assert st["characters"][0]["carry"] == [] and st["characters"][0]["cart"] is False
+    (obj,) = st["objects"]
+    assert obj["slots"] == [{"m": None, "filled": True}] and obj["wear"] == 0
+    assert obj["crop"] is None and obj["rack"] is None and obj["broken"] is False
+    assert obj["decor"] == {"facing": None, "colour": None}
+    assert st["loose"] == [] and st["paths"] == [] and st["bridge"] == []
+    assert st["pond"] is None and st["broken_tools"] == []

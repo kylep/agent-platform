@@ -92,6 +92,13 @@ def split_decor(options: list[str]) -> tuple[list[str], list[str]]:
     return applied, skipped
 
 
+def actor_load(a: dict, pieces: dict) -> dict:
+    """What an actor visibly has with it: carried materials in pick-up order
+    (one entry per piece) and whether it is pushing a handcart."""
+    return {"carry": [pieces[p]["m"] for p in a.get("carry") or [] if p in pieces],
+            "cart": bool(a.get("cart"))}
+
+
 def make_slots(materials: list[str], size: int) -> list[dict]:
     """An outline: `size` slots cycling through the project's materials."""
     return [{"m": materials[i % len(materials)], "piece": None} for i in range(size)]

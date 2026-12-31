@@ -371,7 +371,7 @@ class World:
             src["next"] = self.tick + M.SOURCE_KINDS[src["kind"]]["regrow"]
         pid = self.new_piece(src["m"], src["x"], src["y"])
         self.move_piece(pid, f"carry:{a['id']}")
-        self._log_take(a, src["m"], src["id"])
+        self._log_take(a, src["m"], src["id"], pid)
 
     def take_piece(self, a: dict, p: dict) -> None:
         if p["aside"] and p["aside"] != a["id"]:
@@ -382,13 +382,13 @@ class World:
                     break
             p["aside"] = None
         self.move_piece(p["id"], f"carry:{a['id']}")
-        self._log_take(a, p["m"], p["id"])
+        self._log_take(a, p["m"], p["id"], p["id"])
 
-    def _log_take(self, a: dict, material: str, src: str) -> None:
+    def _log_take(self, a: dict, material: str, src: str, pid: str) -> None:
         self.pile_log.append({"t": self.tick, "who": a["id"], "m": material, "src": src})
         del self.pile_log[:-200]
         self.emit("pickup", a["id"], [src], f"{a['name']} picked up {material}",
-                  {"material": material, "from": src})
+                  {"material": material, "from": src, "piece": pid})
 
     def drop_all(self, a: dict) -> None:
         got = list(a["carry"])
@@ -396,7 +396,8 @@ class World:
             self.move_piece(pid, f"tile:{a['x']},{a['y']}")
         if got:
             self.emit("drop", a["id"], got, f"{a['name']} put down {len(got)} piece(s)",
-                      {"pieces": got, "x": a["x"], "y": a["y"]})
+                      {"pieces": got, "materials": [self.pieces[pid]["m"] for pid in got],
+                       "x": a["x"], "y": a["y"]})
 
     def _timer_free(self, src: dict) -> bool:
         """The stone pile refills on the pond cycle, not a timer, when water_cycle is on."""
@@ -877,16 +878,20 @@ class World:
 
     def frame(self) -> dict[str, Any]:
         """The 2 Hz `village.frames` payload, public only: each character's
-        position, caption, planner sign and open steps (the same fields the
-        spectator snapshot shows), and residents' positions. Never stored."""
+        position, caption, load, planner sign and open steps (the same fields
+        the spectator snapshot shows), and residents' positions, captions, roles
+        and loads. Never stored."""
         chars, residents = [], []
         for aid, a in sorted(self.actors.items()):
             if a.get("kind") != "character":
-                residents.append({"id": aid, "x": a["x"], "y": a["y"], "owner": a.get("owner")})
+                residents.append({"id": aid, "x": a["x"], "y": a["y"], "owner": a.get("owner"),
+                                  "now": a.get("caption") or "", "role": a.get("role"),
+                                  **M.actor_load(a, self.pieces)})
                 continue
             queue = [s for s in a.get("queue") or [] if s.get("state") not in ("done", "failed", "skipped")]
             chars.append({
                 "id": aid, "x": a["x"], "y": a["y"], "now": a.get("caption") or "",
+                **M.actor_load(a, self.pieces),
                 "blocked_reason": next((s.get("blocked_reason") for s in queue
                                         if s.get("state") == "blocked"), None),
                 "thinking": a.get("planner") in ("thinking", "thinking_slowly"),

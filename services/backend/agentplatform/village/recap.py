@@ -41,7 +41,7 @@ FRAMES_MAX = 240
 HIGHLIGHT_MAX = 12       # per highlight list; `counts` keeps the true totals
 # Frequent kinds the replay thins (evenly, in SQL) to this many each; every
 # other story kind is kept whole, so a long day never loses its start.
-THIN_KINDS = ("say", "chatter", "step_blocked")
+THIN_KINDS = ("say", "chatter", "step_blocked", "pickup", "drop")
 THIN_MAX = 400
 # Frames further apart than this make the tweened motion a guess.
 APPROXIMATE_GAP_S = 90
@@ -58,7 +58,8 @@ CHANGE_KINDS = ("prompt_change_applied", "prompt_change_lapsed", "prompt_change_
 RECAP_KINDS = frozenset({*TODAY_RANK, *STRIP_RANK, *CHANGE_KINDS, "invite", "invite_answered",
                          "visit_started", "piece_placed", "say", "tell"})
 # What the replay plays back: the story, not the bookkeeping (no heartbeats,
-# per-step chatter, pickups or refused commands).
+# per-step chatter or refused commands). Pickups and drops are here for the
+# picture only (WORDLESS_KINDS).
 REPLAY_KINDS = frozenset({
     *RECAP_KINDS, "session_opened", "session_closing", "session_closed", "no_big_jobs",
     "walk_to_square", "quota_close", "character_joined", "project_started", "project_cancelled",
@@ -66,19 +67,26 @@ REPLAY_KINDS = frozenset({
     "shared_meal", "guess_made", "visit_ended", "pull_set", "moment_marked",
     "resident_created", "chatter", "wish_created", "wish_expired", "rain_notice",
     "rain_started", "rain_stopped", "goals_set", "plan_dropped", "step_blocked",
+    "pickup", "drop",
 })
 DATA_KEYS = ("object", "kind", "x", "y", "together", "reply", "material", "level")
+# More keys, only for the kinds whose emitter is known to put plain ids there.
+KIND_DATA_KEYS = {"pickup": ("from", "piece"), "drop": ("pieces", "materials"),
+                  "piece_placed": ("slot",)}
+# Sent without their sentence, so they never crowd the replay's captions.
+WORDLESS_KINDS = frozenset({"pickup", "drop"})
 
 
 # --- rows → plain public dicts ---------------------------------------------------------
 
 def public_event(e: Any) -> dict[str, Any]:
     get = (lambda k: e.get(k)) if isinstance(e, dict) else (lambda k: getattr(e, k, None))
-    data = get("data") or {}
-    return {"seq": get("seq"), "tick": int(get("tick") or 0), "kind": get("kind"),
+    data, kind = get("data") or {}, get("kind")
+    keys = DATA_KEYS + KIND_DATA_KEYS.get(kind, ())
+    return {"seq": get("seq"), "tick": int(get("tick") or 0), "kind": kind,
             "actor": get("actor"), "subjects": list(get("subjects") or []),
-            "public_text": get("public_text"),
-            "data": {k: data[k] for k in DATA_KEYS if k in data}}
+            "public_text": None if kind in WORDLESS_KINDS else get("public_text"),
+            "data": {k: data[k] for k in keys if k in data}}
 
 
 def _live(events: Iterable[Any]) -> list[dict[str, Any]]:
@@ -276,7 +284,8 @@ def _frame(snap: dict[str, Any]) -> dict[str, Any]:
     if view is None:
         return {"tick": tick, "kind": snap.get("kind"), "characters": [], "residents": [],
                 "objects": [], "weather": None}
-    keep = ("id", "name", "x", "y", "now", "say", "blocked_reason", "thinking", "owner", "wish")
+    keep = ("id", "name", "x", "y", "now", "say", "blocked_reason", "thinking", "owner", "wish",
+            "role", "carry", "cart")
     return {"tick": tick, "kind": snap.get("kind"),
             "characters": [{k: a.get(k) for k in keep} for a in view["characters"]],
             "residents": [{k: a.get(k) for k in keep} for a in view["residents"]],
