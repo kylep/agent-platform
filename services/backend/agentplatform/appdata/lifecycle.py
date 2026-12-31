@@ -1377,7 +1377,7 @@ def page_for_web(page: PageDef, bundle, *, with_actions: bool = False) -> dict:
                               "destructive": getattr(t, "operation", "").endswith(
                                   ("delete_belief", "delete_prediction", "delete_feedback")),
                               "editable_fields": [
-                                  {"name": name, **bundle.collections[t.collection].fields[name]
+                                  {"name": name, **_input_fields(bundle, t)[name]
                                    .model_dump(mode="json", include={"type", "label", "required",
                                                                      "min", "max", "values",
                                                                      "items", "max_items"},
@@ -1385,6 +1385,15 @@ def page_for_web(page: PageDef, bundle, *, with_actions: bool = False) -> dict:
                                   for name in getattr(t, "editable_fields", [])]}
                              for t in page.actions]
     return result
+
+
+def _input_fields(bundle: AppBundle, template) -> dict:
+    """The fields a template's inputs are typed by: its own collection's,
+    unless a reviewed action writes a different record than its target."""
+    from agentplatform.appdata.page_tool_actions import REVIEWED
+    reviewed = REVIEWED.get(getattr(template, "operation", None))
+    name = (reviewed.input_collection if reviewed else None) or template.collection
+    return bundle.collections[name].fields
 
 
 def page_version(rows, app: AppDataApp, name: str) -> int | None:

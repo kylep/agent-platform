@@ -27,6 +27,9 @@ class PageToolAction:
     app: str
     collection: str
     editable_fields: tuple[str, ...]
+    # The collection that defines the editable fields, when the action writes
+    # a record other than its target.
+    input_collection: str | None = None
 
 
 REVIEWED: dict[str, PageToolAction] = {
@@ -42,7 +45,8 @@ REVIEWED: dict[str, PageToolAction] = {
     # Kyle's own words on a prediction: confirmed on creation, as on the
     # legacy page. The prediction itself never changes.
     "judgment_add_feedback": PageToolAction(
-        "judgment", "predictions", ("kyle_words", "outcome", "shared_as")),
+        "judgment", "predictions", ("kyle_words", "outcome", "shared_as"),
+        input_collection="feedback"),
 }
 
 
@@ -160,7 +164,8 @@ async def prepare(session, ctx, operation: str, record_id: str | None,
         raise RecordError("JD-REVIEW-VALUE", "undeclared review input", 422)
     collection = ctx.collection(spec.collection)
     row = await rec._fetch(session, ctx, collection, record_id)
-    current = rec.present(ctx.access(collection, Caller("kyle")), row)
+    access = ctx.access(collection, Caller("kyle"))
+    current = rec.present(access, row)
     if operation.startswith("judgment_delete_"):
         if editable:
             raise RecordError("JD-REVIEW-VALUE", "delete takes no input", 422)
@@ -199,11 +204,14 @@ async def prepare(session, ctx, operation: str, record_id: str | None,
         if field in collection.fields and value is not None and not (
                 field == "confirmed_at" and value == "on confirmation"):
             rec.normalize_value(ctx, collection, field, value)
+    # The confirmation is Kyle's view of the record: a field the definition
+    # keeps to Kai (feedback's interpretation) is named, never quoted.
+    readable = {key: value for key, value in resulting.items() if access.can_read(key)}
     return values, row.current_version, None, {
-        "current": current, "resulting_values": resulting,
-        "changes": {key: resulting.get(key) for key in resulting
-                    if resulting.get(key) != row.doc.get(key)},
-        "delete_plan": None}
+        "current": current, "resulting_values": readable,
+        "changes": {key: value for key, value in readable.items()
+                    if value != row.doc.get(key)},
+        "restricted": sorted(set(resulting) - set(readable)), "delete_plan": None}
 
 
 def _resulting(operation: str, current: dict, values: dict) -> dict:
