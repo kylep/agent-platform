@@ -156,10 +156,10 @@ export default function VillageScene() {
       {mode === "signed-out" && (
         <p className="village-film-note" role="alert">You are signed out. <Link to="/login">Sign in again</Link></p>
       )}
+      <Link to="/" className="village-film-exit">← Console</Link>
       <ChatWindow lines={lines} />
       {goal && <GoalCard goal={goal} />}
       <div className="village-film-bar">
-        <Link to="/" aria-label="Back to the console" title="Back">←</Link>
         {mode === "live" && <span className="village-film-live">Live</span>}
         {PLAYERS.map((p) => (
           <Button key={p.id} size="sm" variant={following === p.id ? "primary" : "secondary"}
