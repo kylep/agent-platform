@@ -116,6 +116,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20        # normally about 4; a hung test once held a runner for 6 h
     strategy:
       fail-fast: false
       matrix:
@@ -151,7 +152,7 @@ jobs:
         # Shards are balanced by recorded durations (.test_durations; refresh with
         # `pytest -n auto --store-durations` when the suite changes a lot — stale
         # data only unbalances the shards, it never drops a test).
-        run: pytest -m 'not performance' -n auto --splits 3 --group ${{ matrix.shard }} --durations-path .test_durations services/backend/tests
+        run: pytest -m 'not performance' -n auto --timeout=120 --splits 3 --group ${{ matrix.shard }} --durations-path .test_durations services/backend/tests
       - name: Designer layout performance gate without competing test workers
         if: matrix.shard == 1
         run: pytest -m performance services/backend/tests/test_ui_designer_layout.py

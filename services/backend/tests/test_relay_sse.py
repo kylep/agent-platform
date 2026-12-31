@@ -56,6 +56,7 @@ async def sse(client, path, *, headers=None):
              "method": "GET", "path": url, "raw_path": url.encode(),
              "query_string": query.encode(), "headers": wire, "scheme": "http",
              "server": ("t", 80), "client": ("127.0.0.1", 123), "root_path": ""}
+    before = asyncio.all_tasks()
     task = asyncio.create_task(app(scope, receive, send))
 
     class Reader:
@@ -90,6 +91,11 @@ async def sse(client, path, *, headers=None):
             await task
         except asyncio.CancelledError:
             pass
+        # Cancelled in the middle of a query, SQLAlchemy closes the session in a
+        # task of its own. Disposing the engine under it leaves it waiting on
+        # aiosqlite's dead thread for ever: that hung a CI shard for six hours.
+        if left := asyncio.all_tasks() - before:
+            await asyncio.wait(left, timeout=5)
 
 
 async def test_stream_carries_a_message_posted_after_connect(admin_client, sf, producer):
