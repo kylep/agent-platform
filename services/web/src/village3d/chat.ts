@@ -53,16 +53,3 @@ export function createChat(show: (update: (lines: ChatLine[]) => ChatLine[]) => 
     close() { window.clearInterval(timer); },
   };
 }
-
-/** Hands out a replay's events as its clock passes them, and starts over when it loops. */
-export function replayChat(events: Spoken[], tick: () => number, chat: Chat): { close(): void } {
-  const list = events.filter((e) => toLine(e)).sort((a, b) => (a.tick ?? 0) - (b.tick ?? 0));
-  let i = 0, last = -Infinity;
-  const timer = window.setInterval(() => {
-    const now = tick();
-    if (now < last - 40) { i = 0; chat.clear(); }
-    last = now;
-    while (i < list.length && (list[i].tick ?? 0) <= now) chat.hear(list[i++]);
-  }, 250);
-  return { close: () => window.clearInterval(timer) };
-}

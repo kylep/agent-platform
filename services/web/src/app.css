@@ -1990,3 +1990,18 @@ a.relay-action { color: var(--ds-link); }
 .village-chat b[data-who="pai"] { color: var(--ds-success); }
 .village-chat b[data-who="kai"] { color: var(--ds-chart-5); }
 .village-chat b[data-who="olu"] { color: var(--ds-chart-4); }
+.village-goal {
+  position: absolute; right: 16px; bottom: 16px; width: min(340px, 28vw); padding: 12px 16px; border-radius: 6px;
+  background: color-mix(in srgb, var(--ds-canvas) 72%, transparent); color: var(--ds-text); font-size: 14px; line-height: 1.45;
+}
+.village-goal header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 16px; }
+.village-goal header > span:first-child { font-size: 26px; line-height: 1; }
+.village-goal h2 { flex: 1; margin: 0; font-size: 16px; }
+.village-goal p { margin: 0; overflow-wrap: anywhere; }
+.village-goal-build { margin-top: 10px; }
+.village-goal-pieces { display: flex; flex-wrap: wrap; gap: 4px;  font-size: 22px; line-height: 1.2; }
+.village-goal-pieces span { opacity: .38; filter: grayscale(1); transition: opacity 400ms, filter 400ms; }
+.village-goal-pieces span[data-filled="true"] { opacity: 1; filter: none; }
+.village-goal-now {  color: var(--ds-text-muted); font-size: 13px; }
+.village-goal p.village-goal-pieces { margin-top: 4px; }
+.village-goal p.village-goal-now { margin-top: 8px; }

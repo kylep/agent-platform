@@ -4,7 +4,10 @@ import { Button } from "@ap/ui/button";
 import { api } from "../api";
 import { useTitle } from "../lib/title";
 import ChatWindow from "../components/village/ChatWindow";
-import { type ChatLine, createChat, replayChat } from "../village3d/chat";
+import GoalCard from "../components/village/GoalCard";
+import { type ChatLine, createChat } from "../village3d/chat";
+import { type Goal, GoalBook } from "../village3d/goals";
+import { readReplay } from "../village3d/reader";
 import { isRunning, openFeed } from "../village3d/feed";
 import { createReplay, createSim, type RawEvent, type RawFrame, type RawReplay, type RawState } from "../village3d/sim";
 import type { VillageScene as Scene } from "../village3d/scene";
@@ -32,11 +35,22 @@ export default function VillageScene() {
   const [following, setFollowing] = useState<string | null>(null);
   const [sound, setSound] = useState(false);
   const [lines, setLines] = useState<ChatLine[]>([]);
+  const [goal, setGoal] = useState<Goal | null>(null);
+  const book = useRef(new GoalBook());
 
   const follow = useCallback((id: string | null) => {
     setFollowing(id);
     scene.current?.follow(id);
   }, []);
+
+  // The goal card follows whoever you follow.
+  useEffect(() => {
+    if (!following) { setGoal(null); return; }
+    const read = () => setGoal(book.current.of(following));
+    read();
+    const timer = window.setInterval(read, 500);
+    return () => window.clearInterval(timer);
+  }, [following]);
 
   useEffect(() => {
     const el = canvas.current!;
@@ -44,6 +58,7 @@ export default function VillageScene() {
     let feed: { close(): void } | null = null;
     let reading: { close(): void } | null = null;
     const chat = createChat(setLines);
+    const goals = book.current;
 
     (async () => {
       const first = await api<RawState & { terrain: string[]; session: { state: string } | null }>("/api/village/state");
@@ -63,6 +78,7 @@ export default function VillageScene() {
         reading?.close();
         reading = null;
         chat.clear();
+        goals.clear();
         made.play((now) => sim.sample(now));
         setMode("live");
       };
@@ -77,7 +93,12 @@ export default function VillageScene() {
           const replay = createReplay(first.terrain, data);
           if (stop || showing !== "replay") return;
           made.play((now) => replay.sample(now));
-          reading = replayChat((data as { events: RawEvent[] }).events, () => replay.tick(), chat);
+          goals.clear();
+          reading = readReplay(data, () => replay.tick(), {
+            onEvent: (e) => { chat.hear(e); goals.event(e); },
+            onFrame: (f) => goals.frame(f),
+            onRewind: () => { chat.clear(); goals.clear(); },
+          });
           setMode("replay");
         } catch {
           if (stop || showing !== "replay") return;
@@ -87,11 +108,17 @@ export default function VillageScene() {
       };
 
       feed = openFeed({
-        onState: (s) => sim.loadState(s as RawState),
-        onFrame: (f) => sim.onFrame(f as RawFrame),
+        onState: (s) => {
+          sim.loadState(s as RawState);
+          if (showing === "live") goals.state(s as RawState);
+        },
+        onFrame: (f) => {
+          sim.onFrame(f as RawFrame);
+          if (showing === "live") goals.frame(f as RawFrame);
+        },
         onEvent: (e) => {
           sim.onEvent(e as RawEvent);
-          if (showing === "live") window.setTimeout(() => chat.hear(e as RawEvent), SCENE_DELAY_MS);
+          if (showing === "live") window.setTimeout(() => { chat.hear(e as RawEvent); goals.event(e as RawEvent); }, SCENE_DELAY_MS);
         },
         onSession: (s) => {
           if (s) sim.onSession(s as never);
@@ -130,6 +157,7 @@ export default function VillageScene() {
         <p className="village-film-note" role="alert">You are signed out. <Link to="/login">Sign in again</Link></p>
       )}
       <ChatWindow lines={lines} />
+      {goal && <GoalCard goal={goal} />}
       <div className="village-film-bar">
         <Link to="/" aria-label="Back to the console" title="Back">←</Link>
         {mode === "live" && <span className="village-film-live">Live</span>}
