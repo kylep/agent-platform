@@ -28,7 +28,7 @@ from agentplatform import logsetup
 from agentplatform.db import utcnow
 from agentplatform.events import Producer
 from agentplatform.village.bus import VillageBus
-from agentplatform.village.clock import SessionClock, codex_in_use_reader, snapshot_reader
+from agentplatform.village.clock import SessionClock, codex_in_use_reader, probe_requester, snapshot_reader
 from agentplatform.village.contract import (FRAME_EVERY_TICKS, TICK_S, Command, CommandResult,
                                             Event, Snapshot, World)
 from agentplatform.village.journal import Journal, LockLost, advance, apply_command, recover
@@ -124,7 +124,8 @@ class Engine:
         self.clock = SessionClock(
             self.store, self.journal, self.bus, quota=quota or snapshot_reader(session_factory),
             codex_in_use=codex_in_use or codex_in_use_reader(session_factory, self.store),
-            now=now, on_open=self.open_session)
+            now=now, on_open=self.open_session,
+            ask_quota=None if quota else probe_requester(session_factory, producer))
         self.pruner = VillagePruner(session_factory, now=now, live=self._is_live)
         self.world: World | None = None
         self.session_id: str | None = None

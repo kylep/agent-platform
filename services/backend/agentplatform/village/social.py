@@ -29,6 +29,7 @@ planner (they stay in `village_knowledge`).
 import logging
 from typing import Any
 
+from . import lively
 from .contract import LIMITS, TICK_HZ, VIEW_RADIUS
 from .mapdata import cheb
 
@@ -99,6 +100,10 @@ def invite(w, a: dict, args: dict):
                 "answered_at": None, "arrived": {}}
     w.emit("invite", a["id"], [to["id"]], f"{a['name']} invites {to['name']}: {line}",
            {"invite": iid, "to": to["id"], "place": args["place"], "line": line})
+    if lively.show(w) is not None and cheb(a["x"], a["y"], to["x"], to["y"]) > AT_PLACE:
+        from . import tasks                    # asked face to face: the inviter walks over
+        tasks.next_up(w, a, {"op": "visit", "target": to["id"], "id": f"a{iid}",
+                             "say": f"asking {to['name']} over"[:LIMITS["step_say"]]})
     return True, None, {"invite_id": iid}
 
 
@@ -117,14 +122,18 @@ def answer(w, a: dict, args: dict):
         # already queued (design "Order": commitments, habits, then chosen visits).
         # It goes to the invitation's resolved spot, so both meet at the same tile.
         from . import tasks
-        sid = f"v{inv['id']}"
-        res = tasks.edit_queue(w, a, {"base_version": a["queue_version"], "ops": [
-            {"op": "append", "steps": [{"op": "visit", "target": f"tile:{inv['x']},{inv['y']}", "id": sid,
-                                        "say": f"meeting {w.name(inv['from'])}"[:LIMITS["step_say"]]}]}]})
-        if res.state != "applied":
-            why = "; ".join(r.get("reason", "") for r in res.data.get("ops", [])) or res.reason
-            return False, f"couldn't add the visit to your list ({why}); the invitation stays open", {}
+        spot, together = f"tile:{inv['x']},{inv['y']}", lively.show(w) is not None
+        visit = {"op": "visit", "target": spot, "say": f"meeting {w.name(inv['from'])}"[:LIMITS["step_say"]]}
+        # In a show both go now (at the end of two full lists they never met). The
+        # id is the one the step got, never one assumed here.
+        sid = tasks.next_up(w, a, {**visit, "id": f"v{inv['id']}"}, last=not together)
+        if sid is None:
+            return False, "couldn't add the visit: your list is full; the invitation stays open", {}
         inv["state"] = "accepted"
+        host = w.actors.get(inv["from"])
+        if together and host is not None:
+            tasks.next_up(w, host, {"op": "visit", "target": spot, "id": f"h{inv['id']}",
+                                    "say": f"meeting {a['name']}"[:LIMITS["step_say"]]})
         data["visit_step"] = sid
     elif reply == "decline":
         inv["state"] = "declined"
@@ -135,7 +144,8 @@ def answer(w, a: dict, args: dict):
     w.emit("invite_answered", a["id"], [inv["from"]],
            f"{a['name']} {'accepted' if reply == 'accept' else 'said ' + reply} "
            f"{w.name(inv['from'])}'s invitation",
-           {"invite": inv["id"], "reply": reply})
+           {"invite": inv["id"], "reply": reply,
+            "face_to_face": inv["from"] in w.in_view(a)})
     return True, None, data
 
 
@@ -242,8 +252,8 @@ def tick(w) -> None:
                                   "x": inv["x"], "y": inv["y"], "t": w.tick})
             del soc["visits"][:-VISITS_CAP]
             w.emit("visit_started", inv["from"], list(pair),
-                   f"{w.name(inv['from'])} and {w.name(inv['to'])} meet at the "
-                   f"{str(inv['place']).replace('_', ' ')}",
+                   f"{w.name(inv['from'])} and {w.name(inv['to'])} meet at "
+                   f"{w.label(inv['place'])}",
                    {"invite": iid, "together": True, "x": inv["x"], "y": inv["y"]})
             _end(w, soc, iid, "met")
             continue

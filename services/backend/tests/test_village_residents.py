@@ -19,7 +19,7 @@ def cmd(action, persona="pai", source="reflection", **args):
 
 
 def village(players=("pai",), length_min=8, **rules):
-    w = World(rules={"players": list(players), **rules})
+    w = World(rules={"players": list(players), "lively": "off", **rules})   # residents alone; the show has its own tests
     glue.install_world(w)
     w.apply(sysc("session_open", length_min=length_min))
     w.step()

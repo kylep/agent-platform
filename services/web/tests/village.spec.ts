@@ -126,7 +126,7 @@ for (const theme of ["dark", "light"] as const) {
     test(`live view renders, ${theme} at ${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       const { unmatched } = await village(page, { theme });
-      await page.goto("/village");
+      await page.goto("/village/details");
       await expect(page.getByRole("heading", { name: "Village", level: 1 })).toBeVisible();
       await expect(page.getByRole("heading", { name: "What am I watching?" })).toBeVisible();
       // the cast says who is doing what, and why someone is stuck
@@ -150,7 +150,7 @@ for (const theme of ["dark", "light"] as const) {
 
 test("the camera zooms on the followed project's build moments, not on others", async ({ page }) => {
   await village(page);
-  await page.goto("/village");
+  await page.goto("/village/details");
   await streamUp(page);
   await expect.poll(async () => (await camera(page)).target).toBe("p-bench");   // the busiest project
   const before = await camera(page);
@@ -194,7 +194,7 @@ const emit = (page: Page, ev: Record<string, unknown>) => page.evaluate((e) =>
 
 test("the followed project's first use zooms in", async ({ page }) => {
   await village(page);
-  await page.goto("/village");
+  await page.goto("/village/details");
   await streamUp(page);
   await expect.poll(async () => (await camera(page)).target).toBe("p-bench");
   await emit(page, { seq: 15, kind: "object_first_use", actor: "r1", subjects: ["o-bench"],
@@ -205,7 +205,7 @@ test("the followed project's first use zooms in", async ({ page }) => {
 test("a stalled project is cut away from; blocked and speech are not progress", async ({ page }) => {
   await page.clock.install();
   await village(page);
-  await page.goto("/village");
+  await page.goto("/village/details");
   await streamUp(page);
   await expect.poll(async () => (await camera(page)).target).toBe("p-bench");
   await page.clock.runFor(25_000);
@@ -222,7 +222,7 @@ test("a stalled project is cut away from; blocked and speech are not progress", 
 
 test("a flood of chatter keeps the story and the plans", async ({ page }) => {
   await village(page);
-  await page.goto("/village");
+  await page.goto("/village/details");
   await streamUp(page);
   await page.evaluate(() => {
     const w = window as unknown as { villageEmit: (n: string, d: unknown) => void };
@@ -239,13 +239,13 @@ test("a flood of chatter keeps the story and the plans", async ({ page }) => {
   await page.getByRole("checkbox", { name: /Resident chatter/ }).uncheck();
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Saved.")).toBeVisible();
-  await page.goto("/village");
+  await page.goto("/village/details");
   await expect(page.getByRole("region", { name: "Feed" })).toContainText("Pai is blocked: waiting for rope");
 });
 
 test("a lost sign-in stops the stream and asks to sign in", async ({ page }) => {
   const mock = await village(page);
-  await page.goto("/village");
+  await page.goto("/village/details");
   await streamUp(page);
   const opened = await page.evaluate(() => (window as unknown as { villageStreams: () => number }).villageStreams());
   mock.signOut();
@@ -265,7 +265,7 @@ test("settings stay locked when they fail to load", async ({ page }) => {
 
 test("following a character and the whole-village toggle move the camera", async ({ page }) => {
   await village(page);
-  await page.goto("/village");
+  await page.goto("/village/details");
   await page.getByRole("button", { name: "Watch everyone" }).click();
   await expect.poll(async () => (await camera(page)).mode).toBe("whole");
   await expect(page.getByRole("heading", { name: "What am I watching?" })).toHaveCount(0);
@@ -277,7 +277,7 @@ test("following a character and the whole-village toggle move the camera", async
 
 test("speech from the stream shows as a bubble line and in the feed; the token never renders", async ({ page }) => {
   await village(page);
-  await page.goto("/village");
+  await page.goto("/village/details");
   await streamUp(page);
   await page.evaluate((tok) => (window as unknown as { villageEmit: (n: string, d: unknown) => void })
     .villageEmit("event", { seq: 20, kind: "say", actor: "kai", subjects: [], public_text: "Rope coming, Pai!",
@@ -289,13 +289,13 @@ test("speech from the stream shows as a bubble line and in the feed; the token n
 
 test("sound is off by default", async ({ page }) => {
   await village(page);
-  await page.goto("/village");
+  await page.goto("/village/details");
   await expect(page.getByRole("button", { name: "Sound off" })).toHaveAttribute("aria-pressed", "false");
 });
 
 test("an empty Since-last-time strip says so; no recap hides it", async ({ page }) => {
   await village(page, { since: { items: [], empty: "Nothing new was built last session." } });
-  await page.goto("/village");
+  await page.goto("/village/details");
   await expect(page.getByText("Nothing new was built last session.")).toBeVisible();
 });
 
@@ -314,7 +314,7 @@ test("settings persist across a reload", async ({ page }) => {
   await expect(page.getByRole("checkbox", { name: /Play sounds/ })).toBeChecked();
   await expect(page.getByRole("checkbox", { name: /Intro card/ })).not.toBeChecked();
   // the Live page honours them: no intro card, sound on
-  await page.goto("/village");
+  await page.goto("/village/details");
   await expect(page.getByRole("button", { name: "Sound on" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "What am I watching?" })).toHaveCount(0);
 });
@@ -344,7 +344,7 @@ test("the glossary filters", async ({ page }) => {
 
 test("the Live page links to Changes instead of embedding it", async ({ page }) => {
   await village(page);
-  await page.goto("/village");
+  await page.goto("/village/details");
   await expect(page.getByRole("navigation", { name: "Village pages" }).getByRole("link", { name: "Changes" }))
     .toHaveAttribute("href", "/village/changes");
   await expect(page.getByRole("heading", { name: "Changes" })).toHaveCount(0);
@@ -352,7 +352,7 @@ test("the Live page links to Changes instead of embedding it", async ({ page }) 
 
 test("a live frame updates positions and the blocked sign without a snapshot", async ({ page }) => {
   await village(page);
-  await page.goto("/village");
+  await page.goto("/village/details");
   await streamUp(page);
   await page.evaluate(() => (window as unknown as { villageEmit: (n: string, d: unknown) => void })
     .villageEmit("frame", { session_id: "s1", tick: 4300, residents: [{ id: "r1", x: 35, y: 22 }],
@@ -370,7 +370,7 @@ test("a live frame updates positions and the blocked sign without a snapshot", a
 
 test("a new session clears yesterday's story, plans and speech", async ({ page }) => {
   await village(page);
-  await page.goto("/village");
+  await page.goto("/village/details");
   await streamUp(page);
   const feed = page.getByRole("region", { name: "Feed" });
   await expect(feed).toContainText("Pai is blocked: waiting for rope");
@@ -415,4 +415,16 @@ test("with moments on, the replay offers them at the end", async ({ page }) => {
   await village(page);
   await page.goto("/village/replay");
   await expect(page.getByRole("region", { name: "A moment from each character" })).toBeVisible({ timeout: 8000 });
+});
+
+test("the film page explains itself when the browser cannot draw 3D", async ({ page }) => {
+  await mockApi(page);
+  await page.route("**/api/village/state*", (r) => r.fulfill({ json: { session: null, snapshot: null, last_seq: 0, terrain: ["G"] } }));
+  await page.addInitScript(() => {
+    HTMLCanvasElement.prototype.getContext = () => null;   // a browser with WebGL turned off
+  });
+  await page.goto("/village");
+  await expect(page.getByRole("alert")).toContainText("could not start");
+  await page.getByRole("link", { name: "Open the details page" }).click();
+  await expect(page).toHaveURL(/\/village\/details$/);
 });

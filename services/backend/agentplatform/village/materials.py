@@ -18,7 +18,7 @@ MATERIAL_SET = frozenset(MATERIALS)
 SOURCE_KINDS = {
     "tree": {"m": "wood", "max": 3, "regrow": secs(120), "label": "the trees"},
     "reed_patch": {"m": "reeds", "max": 4, "regrow": secs(90), "label": "the reed beds"},
-    "stone_pile": {"m": "stone", "max": 12, "regrow": secs(180), "label": "the stone pile"},
+    "stone_pile": {"m": "stone", "max": 12, "regrow": secs(60), "label": "the stone pile"},
     "seed_spot": {"m": "seeds", "max": 2, "regrow": secs(150), "label": "the seed spots"},
     "clay_bank": {"m": "clay", "max": 8, "regrow": secs(240), "label": "the clay bank"},
 }
@@ -90,6 +90,13 @@ def split_decor(options: list[str]) -> tuple[list[str], list[str]]:
         else:
             skipped.append(opt)
     return applied, skipped
+
+
+def actor_load(a: dict, pieces: dict) -> dict:
+    """What an actor visibly has with it: carried materials in pick-up order
+    (one entry per piece) and whether it is pushing a handcart."""
+    return {"carry": [pieces[p]["m"] for p in a.get("carry") or [] if p in pieces],
+            "cart": bool(a.get("cart"))}
 
 
 def make_slots(materials: list[str], size: int) -> list[dict]:

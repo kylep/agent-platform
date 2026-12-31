@@ -1,7 +1,8 @@
 """Session clock and quota gates (plan §4).
 
-Nothing here ever calls a model, a probe or `quota_service.refresh`: the gates
-read `quota_store.latest` only (the planner runs themselves keep it fresh).
+The gates read `quota_store.latest` only (the planner runs themselves keep it
+fresh). Before the daily session, when no run has refreshed it for a while, the
+clock asks for one `quota-probe` run; it never calls a model or the proxy itself.
 
 `decide_start` and `mid_gate` are pure so the gate table is testable without a
 database; `SessionClock.poll` is the loop body (every few seconds in prod).
@@ -24,6 +25,12 @@ log = logging.getLogger("village.clock")
 
 LATE_START_GRACE = timedelta(minutes=10)     # engine down at noon (§3.1)
 MID_GATE_EVERY = timedelta(minutes=1)
+# The daily session needs a quota reading younger than `quota_stale_min`. On a
+# quiet morning there is none (2026-12-31 ran half length for that), so ask for
+# one before the start, and hold the start a moment for a late answer.
+QUOTA_LEAD = timedelta(minutes=8)
+QUOTA_ASK_EVERY = timedelta(minutes=2)
+QUOTA_HOLD = timedelta(minutes=2)
 STALE_OR_MISSING_LENGTH = 30                 # [A15]
 
 
@@ -68,6 +75,20 @@ def snapshot_reader(session_factory) -> Reader:
         async with session_factory() as s:
             return view_of(await quota_store.latest(s, provider))
     return read
+
+
+def probe_requester(session_factory, producer) -> Callable[[], Awaitable[Any]]:
+    """Ask for a fresh Claude reading with the one-line `quota-probe` run: this
+    pod starts runs, but has no way (or need) to reach the model proxy itself."""
+    from types import SimpleNamespace
+
+    from agentplatform import quota_service
+    state = SimpleNamespace(session_factory=session_factory, producer=producer)
+
+    async def ask() -> str:
+        async with quota_service.lock(state):
+            return await quota_service.launch_probe_run(state)
+    return ask
 
 
 def codex_in_use_reader(session_factory, store: VillageStore) -> Callable[[], Awaitable[bool]]:
@@ -188,7 +209,9 @@ class SessionClock:
     def __init__(self, store: VillageStore, journal: Journal, bus, *, quota: Reader,
                  codex_in_use: Callable[[], Awaitable[bool]],
                  now: Callable[[], datetime] = utcnow,
-                 on_open: Callable[[Any], Awaitable[None]] | None = None):
+                 on_open: Callable[[Any], Awaitable[None]] | None = None,
+                 ask_quota: Callable[[], Awaitable[Any]] | None = None):
+        self.ask_quota, self._asked_at = ask_quota, None
         self.store, self.journal, self.bus = store, journal, bus
         self.quota, self.codex_in_use, self._now, self.on_open = quota, codex_in_use, now, on_open
         self._last_mid: datetime | None = None
@@ -220,7 +243,10 @@ class SessionClock:
     async def _daily(self, rules: dict[str, Any], now: datetime) -> None:
         day = local_day(now, rules)
         start = start_for(day, rules)
-        if now < start or await self.store.daily_for(day.isoformat()) is not None:
+        if now < start - QUOTA_LEAD or await self.store.daily_for(day.isoformat()) is not None:
+            return
+        waiting = now < start + QUOTA_HOLD and await self._refresh_quota(rules, now)
+        if now < start or waiting:
             return
         if now > start + LATE_START_GRACE:              # engine down at noon: no catch-up session
             row = await self.store.add_session(day=day.isoformat(), kind="daily", planned_start=start,
@@ -232,6 +258,18 @@ class SessionClock:
         row = await self.store.add_session(day=day.isoformat(), kind="daily", planned_start=start,
                                            length_min=rules["lengths"]["normal"], state="scheduled")
         await self._open(row, rules, now, planned_start=start)
+
+    async def _refresh_quota(self, rules: dict[str, Any], now: datetime) -> bool:
+        """True while the Claude reading is too old and a fresh one was asked for."""
+        if self.ask_quota is None or not is_old(await self.quota("claude"), now, rules["quota_stale_min"]):
+            return False
+        if self._asked_at is None or now - self._asked_at >= QUOTA_ASK_EVERY:
+            self._asked_at = now
+            try:
+                log.info("village: asked for a fresh quota reading (%s)", await self.ask_quota())
+            except Exception:                  # the session still opens, at the careful length
+                log.warning("village: could not ask for a quota reading", exc_info=True)
+        return True
 
     async def _open(self, row, rules: dict[str, Any], now: datetime, *, planned_start: datetime,
                     override: bool = False, quota_override: dict[str, Any] | None = None) -> None:

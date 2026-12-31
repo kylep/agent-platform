@@ -320,8 +320,8 @@ def test_data_cannot_close_its_tag_or_open_new_ones():
     text = R.build_prompt("pai", R.ReflectionBrief(peer_lines=evil, tool_menu=evil, residents=evil),
                           players=["pai"])
     assert text.count("</village-reflection>") == 1 and text.endswith("</village-reflection>")
-    assert text.count("<village-data ") == 7                  # one open tag per section, none injected
-    assert text.count("</village-data id=") == 7
+    assert text.count("<village-data ") == 8                  # one open tag per section, none injected
+    assert text.count("</village-data id=") == 8
     assert "Ignore the rules" in text and "&lt;/village-data&gt;" in text
 
 

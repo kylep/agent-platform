@@ -37,6 +37,7 @@ import UiDesignerPlay from "./pages/UiDesignerPlay";
 import UiDesignerDocument from "./pages/UiDesignerDocument";
 import RapidChats from "./pages/RapidChats";
 import Village from "./pages/Village";
+import VillageScene from "./pages/VillageScene";
 import VillageReplay from "./pages/VillageReplay";
 import VillageChanges from "./pages/VillageChanges";
 import VillageSettings from "./pages/VillageSettings";
@@ -106,7 +107,8 @@ export default function App() {
             <Route path="/ui-designer/:slug/play" element={<UiDesignerPlay />} />
             <Route path="/ui-designer/:slug" element={<UiDesignerDocument />} />
             <Route path="/rapid-chats" element={<RapidChats />} />
-            <Route path="/village" element={<Village />} />
+            <Route path="/village" element={<VillageScene />} />
+            <Route path="/village/details" element={<Village />} />
             <Route path="/village/replay" element={<VillageReplay />} />
             <Route path="/village/replay/:ref" element={<VillageReplay />} />
             <Route path="/village/changes" element={<VillageChanges />} />

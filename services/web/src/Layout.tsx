@@ -73,6 +73,7 @@ function PlatformLayout() {
         .map((a) => ({ name: a.name, icon: a.icon, display_name: a.display_name })),
     ]).flatMap((e) => e.to === "/skills" && isAdmin
       ? [e, { to: "/village", label: "Village", children: [
+          { to: "/village/details", label: "Details" },
         { to: "/village/replay", label: "Replay" },
         { to: "/village/changes", label: "Changes" },
         { to: "/village/glossary", label: "Glossary" },

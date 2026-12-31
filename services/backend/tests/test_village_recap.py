@@ -188,6 +188,76 @@ def test_frames_are_sampled_but_keep_both_ends():
     assert ticks == sorted(ticks)
 
 
+def test_the_replay_plays_pickups_drops_and_slots_without_captions():
+    before, after = _states()
+    events = [_ev(1, 1, "pickup", "pai", "Pai picked up wood",
+                  {"material": "wood", "from": "tree1", "piece": "p1", "note": NOTE}),
+              _ev(2, 2, "drop", "pai", "Pai put down 1 piece(s)",
+                  {"pieces": ["p1"], "materials": ["wood"], "x": 3, "y": 4, "claim": NOTE}),
+              _ev(3, 3, "piece_placed", "pai", "Pai fitted wood into the bench",
+                  {"object": "o1", "slot": 2, "material": "wood"}),
+              _ev(4, 4, "say", "pai", "Hi.", {"from": NOTE, "piece": NOTE, "slot": NOTE})]
+    rep = R.build_replay(_session(), events, [_snap(0, "open", before), _snap(900, "close", after)], [])
+    pick, drop, placed, say = rep["events"]
+    assert pick["data"] == {"material": "wood", "from": "tree1", "piece": "p1"}
+    assert drop["data"] == {"pieces": ["p1"], "materials": ["wood"], "x": 3, "y": 4}
+    assert pick["public_text"] is None and drop["public_text"] is None
+    assert placed["data"] == {"object": "o1", "slot": 2, "material": "wood"}
+    assert placed["public_text"] == "Pai fitted wood into the bench"
+    assert say["data"] == {} and NOTE not in repr(rep)
+
+
+def test_replay_frames_carry_loads_and_full_objects():
+    before, after = _states(close_objs=[{**_obj("o1"), "slots": [{"m": "wood", "piece": "p1"}]}])
+    after["pieces"] = {"p2": {"id": "p2", "m": "stone", "loc": "carry:pai"}}
+    after["actors"]["pai"]["carry"] = ["p2"]
+    slim = {"frame": {"characters": [{"id": "pai", "x": 1, "y": 1}], "objects": [{"id": "o1"}]}}
+    rep = R.build_replay(_session(), [], [_snap(0, "open", before), _snap(5, "replay", slim),
+                                          _snap(900, "close", after)], [])
+    pai = next(c for c in rep["frames"][-1]["characters"] if c["id"] == "pai")
+    assert pai["carry"] == ["stone"] and pai["cart"] is False
+    assert rep["frames"][-1]["objects"][0]["slots"] == [{"m": "wood", "filled": True}]
+    assert "carry" not in rep["frames"][1]["characters"][0]       # saved before the field existed
+
+
+def test_steps_sites_and_flags_replay_with_ids_and_places_only():
+    before, after = _states()
+    events = [_ev(1, 1, "step_started", "pai", f"Pai: {NOTE}",
+                  {"step": NOTE, "op": "place", "habit": False, "target": "o12"}, subjects=[NOTE]),
+              _ev(2, 2, "step_done", "pai", NOTE, {"op": "walk", "target": "dock", "reason": NOTE}),
+              _ev(3, 3, "step_started", "kai", NOTE, {"op": NOTE, "target": NOTE}),
+              _ev(4, 4, "project_started", "kai", "Kai plans: A tiny mill",
+                  {"project": "j1", "object": "o13", "function": "look", "size": 2, "x": 5, "y": 6,
+                   "kind": "ornament", "slots": ["wood", "reeds"], "note": NOTE}),
+              _ev(5, 5, "guess_resolved", "olu", "Olu's flag was right", {"ok": True, "guess": NOTE, "claim": NOTE})]
+    rep = R.build_replay(_session(), events, [_snap(0, "open", before), _snap(900, "close", after)], [])
+    start, done, odd, site, flag = rep["events"]
+    assert start["data"] == {"op": "place", "target": "o12"} and start["subjects"] == []
+    assert done["data"] == {"op": "walk", "target": "dock"} and done["public_text"] is None
+    assert odd["data"] == {"op": None, "target": None}
+    assert site["data"] == {"object": "o13", "kind": "ornament", "x": 5, "y": 6, "project": "j1", "size": 2,
+                            "slots": ["wood", "reeds"]}
+    assert flag["data"] == {"ok": True}
+    assert NOTE not in repr(rep)
+
+
+def test_replay_frames_carry_what_lies_on_the_ground():
+    before, after = _states()
+    after["pieces"] = {"p1": {"id": "p1", "m": "stone", "loc": "tile:4,5", "wet": True, "aside": "pai",
+                              "special": "the blue driftglass", "note": NOTE},
+                       "p2": {"id": "p2", "m": "wood", "loc": "carry:pai"}}
+    after["paths"] = [[9, 9]]
+    after["sources"]["tree1"]["amount"] = 1
+    old = {"frame": {"characters": [], "objects": []}}
+    rep = R.build_replay(_session(), [], [_snap(0, "open", before), _snap(5, "replay", old),
+                                          _snap(900, "close", after)], [])
+    last = rep["frames"][-1]
+    assert last["loose"] == [{"id": "p1", "m": "stone", "x": 4, "y": 5, "special": "the blue driftglass"}]
+    assert last["paths"] == [[9, 9]] and last["pond"] == {"level": 1} and last["sources"]["tree1"] == 1
+    assert rep["frames"][1]["loose"] is None and rep["frames"][1]["pond"] is None    # saved before the fields
+    assert {s["id"] for s in rep["sources"]} == set(last["sources"]) and NOTE not in repr(rep)
+
+
 # --- the routes -------------------------------------------------------------------------
 
 async def _seed(sf):
@@ -407,6 +477,28 @@ async def test_thinning_is_per_kind_so_interleaved_kinds_both_survive(sf):
     assert rows[0].tick == 0                       # the start is kept
 
 
+async def test_a_quiet_kind_is_kept_whole_and_the_step_is_an_integer_on_postgres(sf):
+    """`/` is true division: Postgres kept 3 of 65 lines on 2026-12-31. SQLite's `%`
+    casts to int and hid it, so the Postgres SQL is checked too."""
+    from sqlalchemy.dialects import postgresql
+    seen = []
+    async with sf() as s:
+        s.add(VillageSession(id="q", day="2026-12-31", kind="daily", state="closed"))
+        for i in range(65):
+            s.add(VillageEvent(session_id="q", epoch="e", tick=i, kind="say", actor="pai", public_text=f"line {i}"))
+        await s.commit()
+        real = s.execute
+
+        async def execute(stmt, *a, **kw):
+            seen.append(str(stmt.compile(dialect=postgresql.dialect())))
+            return await real(stmt, *a, **kw)
+        s.execute = execute
+        rows = await R.load_story(s, "q")
+    assert len(rows) == 65
+    (sql,) = [x for x in seen if "row_number" in x]
+    assert "NUMERIC" not in sql.upper()
+
+
 async def test_the_replay_counts_come_from_the_saved_recap(admin_client, sf):
     await _seed(sf)
     async with sf() as s:
@@ -476,3 +568,12 @@ async def test_events_stay_while_a_closed_sessions_recap_is_missing(sf, monkeypa
         await s.commit()
     out = await VillagePruner(sf, now=lambda: NOW).prune_once()
     assert out["recaps"] == 0 and out["events"] == 0
+
+
+def test_a_build_is_credited_to_its_owner_not_to_whoever_fitted_the_last_piece():
+    events = [_ev(1, 1, "object_first_ready", "pai", "A tiny well is ready", {"object": "o1", "owner": "kai"}),
+              _ev(2, 2, "object_first_ready", "olu", "A lantern tower is ready", {"object": "o2", "owner": None})]
+    h = R.highlights(events, [])
+    assert [b["actor"] for b in h["built"]] == ["kai", None]
+    assert h["by_character"] == {"kai": {"built": 1, "placed": 0, "said": 0}}
+    assert R.headline(h, {"kai": "Kai"}).startswith("Kai built") and "Everyone built" in R.headline(h, {})

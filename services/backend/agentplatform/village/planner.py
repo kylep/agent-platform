@@ -27,9 +27,10 @@ FULL_LOOK_EVERY = 10          # every 10th return is a full look (bounds drift)
 SLOW_THINK_S = 20             # "thinking slowly"
 SILENT_WAIT_S = 90            # "can't think right now"
 MAX_REMINDERS = 2
-NOTICE_KINDS = frozenset({"rain_notice", "rain_started", "no_big_jobs", "walk_to_square"})
+NOTICE_KINDS = frozenset({"rain_notice", "rain_started", "no_big_jobs", "walk_to_square",
+                          "act_started", "prize_found"})
 SPEECH_KINDS = ("say", "tell")
-ADDRESSED_KINDS = frozenset({"say", "tell", "invite", "invite_answered", "pull_set"})
+ADDRESSED_KINDS = frozenset({"say", "tell", "invite", "invite_answered", "pull_set", "gift_given"})
 
 
 class WorldView(Protocol):
@@ -66,6 +67,7 @@ class _Chan:
     last_seen: float | None = None     # last wait call or edit
     awaiting: tuple[float, str, datetime] | None = None   # (monotonic, reason, utc) of last return
     last_reply: dict[str, Any] | None = None
+    last_show: dict[str, Any] = field(default_factory=dict)
     run_id: str | None = None
     active: bool = False
     wait_cycle: dict[str, Any] | None = None   # unsaved row for the wait just returned
@@ -156,6 +158,9 @@ class PlannerHub:
             return
         if mine:
             return
+        if ev.kind == "garden_ripe" and (ev.data or {}).get("by") == me:
+            self._wake(ch, "notice")     # whoever planted it hears; nobody has to stand there
+            return
         if ev.kind in NOTICE_KINDS:
             self._wake(ch, "notice")
             return
@@ -215,8 +220,10 @@ class PlannerHub:
     def _reply(self, ch: _Chan, reason: str) -> dict[str, Any]:
         me = ch.persona
         idle = self._idle(me)
-        # Idle hands get a full look too: goals and nearby sources are what a plan needs.
-        full = ch.returns % FULL_LOOK_EVERY == 0 or (idle and not self.stopped)
+        show = None if self.stopped else getattr(self.view, "show", lambda _: None)(me)
+        # Idle hands get a full look too: goals and nearby sources are what a plan needs
+        # (with a `show` they are building already, and it carries ready-made steps).
+        full = ch.returns % FULL_LOOK_EVERY == 0 or (idle and not self.stopped and not show)
         ch.seq += 1
         out: dict[str, Any] = {"cursor": str(ch.seq), "wake": reason,
                                "reasons": [r for r in PRIORITY if r in ch.pending] or [reason],
@@ -231,6 +238,17 @@ class PlannerHub:
         out["look" if full else "changes"] = self.view.look(me) if full else self.view.changes(me)
         if idle and not self.stopped and (out.get("look") or {}).get("wishes"):
             out["next"] = IDLE_HINT + WISH_HINT
+        if show:
+            hint = show.pop("hint", None)
+            # Every reply stays in the planner's context, so only what changed is sent
+            # (null: gone), and all of it with a full look or when the list shows nothing.
+            last = {} if full or hint else ch.last_show
+            part = {k: show.get(k) for k in {**last, **show} if last.get(k) != show.get(k)}
+            if part:
+                out["show"] = part
+            ch.last_show = show
+            if hint:
+                out["next"] = hint
         if ch.speech:
             out["speech"] = [{"from": s, "kind": k, "text": t} for s, k, t in ch.speech]
         priv = self.view.private(me) or {}

@@ -11,6 +11,7 @@ import re
 from typing import Any, Callable
 
 from . import habits as H
+from . import lively
 from . import materials as M
 from . import rules as R
 from . import tasks
@@ -193,6 +194,16 @@ class World:
         return sorted(o["id"] for o in self.actors.values()
                       if cheb(a["x"], a["y"], o["x"], o["y"]) <= VIEW_RADIUS)
 
+    def label(self, t: str | None) -> str:
+        """A step target in a viewer's words: a name or a caption, never an id."""
+        loc = self.locate(t)
+        if loc is not None and loc["kind"] == "actor":
+            return self.name(loc["id"])
+        if loc is not None and loc["kind"] == "object":
+            obj = self.objects[loc["id"]]
+            return obj["caption"] or obj["kind"].replace("_", " ")
+        return "a spot nearby" if (t or "").startswith("tile:") else f"the {(t or '').replace('_', ' ')}"
+
     def near_name(self, x: int, y: int) -> str:
         best = min(LANDMARKS.items(), key=lambda kv: (cheb(x, y, *kv[1]), kv[0]))
         return f"beside the {best[0].replace('_', ' ')}" if cheb(x, y, *best[1]) <= 8 else "in the village"
@@ -342,7 +353,7 @@ class World:
                 best = (d, ["source", sid])
         for pid in sorted(self.pieces):
             p = self.pieces[pid]
-            if p["m"] != material or not p["loc"].startswith("tile:") or p["split"]:
+            if p["m"] != material or not p["loc"].startswith("tile:") or p["split"] or p.get("special"):
                 continue
             if strict and p["aside"] or not self.can_take(a, p):
                 aside_by = aside_by or p["aside"]
@@ -371,7 +382,7 @@ class World:
             src["next"] = self.tick + M.SOURCE_KINDS[src["kind"]]["regrow"]
         pid = self.new_piece(src["m"], src["x"], src["y"])
         self.move_piece(pid, f"carry:{a['id']}")
-        self._log_take(a, src["m"], src["id"])
+        self._log_take(a, src["m"], src["id"], pid)
 
     def take_piece(self, a: dict, p: dict) -> None:
         if p["aside"] and p["aside"] != a["id"]:
@@ -382,13 +393,13 @@ class World:
                     break
             p["aside"] = None
         self.move_piece(p["id"], f"carry:{a['id']}")
-        self._log_take(a, p["m"], p["id"])
+        self._log_take(a, p["m"], p["id"], p["id"])
 
-    def _log_take(self, a: dict, material: str, src: str) -> None:
+    def _log_take(self, a: dict, material: str, src: str, pid: str) -> None:
         self.pile_log.append({"t": self.tick, "who": a["id"], "m": material, "src": src})
         del self.pile_log[:-200]
         self.emit("pickup", a["id"], [src], f"{a['name']} picked up {material}",
-                  {"material": material, "from": src})
+                  {"material": material, "from": src, "piece": pid})
 
     def drop_all(self, a: dict) -> None:
         got = list(a["carry"])
@@ -396,7 +407,8 @@ class World:
             self.move_piece(pid, f"tile:{a['x']},{a['y']}")
         if got:
             self.emit("drop", a["id"], got, f"{a['name']} put down {len(got)} piece(s)",
-                      {"pieces": got, "x": a["x"], "y": a["y"]})
+                      {"pieces": got, "materials": [self.pieces[pid]["m"] for pid in got],
+                       "x": a["x"], "y": a["y"]})
 
     def _timer_free(self, src: dict) -> bool:
         """The stone pile refills on the pond cycle, not a timer, when water_cycle is on."""
@@ -513,19 +525,42 @@ class World:
             x, y = BRIDGE_SITE
         elif not passable(x, y, self.bridge, self.paths):
             return False, "that spot is water", {}
+        elif self.rules.get("lively") == "on":
+            x, y = lively.free_spot(self, x, y)
+        obj = self.new_object(a["id"], op["caption"], fn, mats, size, x, y, op.get("decor"))
+        self.announce_site(obj, a["id"], f"{a['name']} plans: {op['caption']}")
+        return True, None, {"project_id": obj["project"], "object_id": obj["id"]}
+
+    def announce_site(self, obj: dict, actor: str | None, text: str) -> None:
+        """`project_started` with all a page needs to draw the new site at once."""
+        self.emit("project_started", actor, [obj["project"], obj["id"]], text,
+                  {"project": obj["project"], "object": obj["id"], "function": obj["function"],
+                   "size": len(obj["slots"]), "x": obj["x"], "y": obj["y"], "kind": obj["kind"],
+                   "slots": [s["m"] for s in obj["slots"]]})
+
+    def step_target(self, step: dict) -> str | None:
+        """What a step is aimed at, for the page: an object id, a source id, a named
+        place or a tile. Anything else (a line, a person, a material) stays out."""
+        if step.get("op") == "say" or not isinstance(step.get("target"), str):
+            return None
+        loc = self.locate(step["target"].partition(">")[0])
+        return loc["id"] if loc is not None and loc["kind"] in ("object", "source", "tile") else None
+
+    def new_object(self, owner: str | None, caption: str, fn: str, mats: list[str], size: int, x: int, y: int,
+                   decor: list[str] | None = None) -> dict:
+        """An empty outline and its project; `owner` None is the whole village's."""
+        kind = M.kind_for(fn, caption)
         proj_id, obj_id = self.nid("j"), self.nid("o")
         self.objects[obj_id] = {
-            "id": obj_id, "kind": kind, "function": fn, "x": x, "y": y, "caption": op["caption"],
-            "owner": a["id"], "project": proj_id, "slots": M.make_slots(mats, size), "ready": False,
+            "id": obj_id, "kind": kind, "function": fn, "x": x, "y": y, "caption": caption,
+            "owner": owner, "project": proj_id, "slots": M.make_slots(mats, size), "ready": False,
             "decor": [], "wear": 0, "cracked": False, "history": [], "keepsakes": [],
             "carried_by": None, "moving": False, "pending": [], "mover": None, "to": None,
             "repairer": None, "crop": None, "rack": {"pieces": [], "done_at": None}, "used": False,
-            "built_decor": list(op.get("decor") or [])}
-        self.projects[proj_id] = {"id": proj_id, "owner": a["id"], "caption": op["caption"],
+            "built_decor": list(decor or [])}
+        self.projects[proj_id] = {"id": proj_id, "owner": owner, "caption": caption,
                                   "object_id": obj_id, "state": "building", "helpers": [], "size": size}
-        self.emit("project_started", a["id"], [proj_id, obj_id], f"{a['name']} plans: {op['caption']}",
-                  {"project": proj_id, "object": obj_id, "function": fn, "size": size})
-        return True, None, {"project_id": proj_id, "object_id": obj_id}
+        return self.objects[obj_id]
 
     def cancel_project(self, a: dict, project: dict) -> None:
         obj = self.objects.get(project["object_id"])
@@ -552,14 +587,18 @@ class World:
         if skipped:
             self.emit("decor_skipped", a["id"], [obj["id"]],
                       f"built plain: '{skipped[0]}' isn't an option", {"skipped": skipped})
-        obj["history"].append(f"Built by {self.name(obj['owner'])} {self.near_name(obj['x'], obj['y'])}.")
         proj = self.projects.get(obj["project"])
+        helpers = [self.name(h) for h in (proj or {}).get("helpers") or [] if h != obj["owner"]]
+        by = self.name(obj["owner"]) if obj["owner"] else "everyone"
+        obj["history"].append(f"Built by {by} {self.near_name(obj['x'], obj['y'])}.")
+        thanks = f": {by} built it with {' and '.join(helpers)}" if helpers and obj["owner"] else ""
         if proj:
             proj["state"] = "done"
         if obj["kind"] == "footbridge":
             self._set_overlays(self.bridge_list + [[obj["x"], obj["y"]]], self.path_list)
         self.emit("object_first_ready", a["id"], [obj["id"]],
-                  f"{obj['caption'] or obj['kind']} is ready", {"object": obj["id"], "kind": obj["kind"]})
+                  f"{obj['caption'] or obj['kind']} is ready{thanks}",
+                  {"object": obj["id"], "kind": obj["kind"], "owner": obj["owner"]})
 
     def build_path(self, x: int, y: int) -> None:
         self._set_overlays(self.bridge_list, self.path_list + [[x, y]])
@@ -701,7 +740,7 @@ class World:
                 crop["announced"] = True
                 near = sorted(a["id"] for a in self.actors.values()
                               if a["kind"] == "character" and cheb(a["x"], a["y"], o["x"], o["y"]) <= 10)
-                self.emit("garden_ripe", None, [oid], "the garden is ripe", {"object": oid, "near": near})
+                self.emit("garden_ripe", None, [oid], "the garden is ripe", {"object": oid, "near": near, "by": crop.get("by")})
         if self.rules["water_cycle"] == "on" and t >= self.pond["next"]:
             from .materials import POND_CYCLE
             self.pond["idx"] = (self.pond["idx"] + 1) % len(POND_CYCLE)
@@ -788,7 +827,10 @@ class World:
             ok, why, data = self.add_consent(a, args["to"], args["scope"])
             return CommandResult("applied" if ok else "refused", why, data)
         if act == "say":
-            self.emit("say", a["id"], [], args["line"][:LIMITS["say"]], {"line": args["line"]})
+            early = lively.too_soon(self, args["line"])
+            if early:
+                return CommandResult("refused", f"{early}: say it when it is")
+            lively.speak(self, a, args["line"])
             return CommandResult("applied")
         if act == "keepsake":
             obj = self.object_for(args["object_id"])
@@ -830,6 +872,8 @@ class World:
                 self.rules = merged_rules(args["rules"])
             if "players" in args:      # P1 journal rows carry no list: nobody joins or sleeps
                 self.seat_players(args["players"])
+            if mins and self.rules.get("lively") == "on":
+                lively.open_session(self)
             self.emit("session_opened", None, [], "the session began", {"length_min": mins})
         elif act == "no_big_jobs":
             self.closing["no_big"] = True
@@ -866,27 +910,35 @@ class World:
 
     def _to_square(self) -> None:
         self.closing["square"] = True
+        shown = lively.show(self) is not None
         for aid in sorted(self.actors):
             a = self.actors[aid]
             if a.get("asleep"):
                 continue
+            star = shown and a["kind"] == "character"
             tasks.prepend(self, a, [{"op": "walk", "target": "square", "id": f"sq{self.tick}"},
-                                    {"op": "say", "say": "Everyone gathers in the square.",
-                                     "id": f"sq{self.tick}b"}])
+                                    *(lively.tour(self, a) if star else []),
+                                    {"op": "say", "id": f"sq{self.tick}b",
+                                     "say": lively.last_words(self, a) if shown
+                                     else "Everyone gathers in the square."}])
         self.emit("walk_to_square", None, [], "everyone is heading to the square")
 
     def frame(self) -> dict[str, Any]:
         """The 2 Hz `village.frames` payload, public only: each character's
-        position, caption, planner sign and open steps (the same fields the
-        spectator snapshot shows), and residents' positions. Never stored."""
+        position, caption, load, planner sign and open steps (the same fields
+        the spectator snapshot shows), and residents' positions, captions, roles
+        and loads. Never stored."""
         chars, residents = [], []
         for aid, a in sorted(self.actors.items()):
             if a.get("kind") != "character":
-                residents.append({"id": aid, "x": a["x"], "y": a["y"], "owner": a.get("owner")})
+                residents.append({"id": aid, "x": a["x"], "y": a["y"], "owner": a.get("owner"),
+                                  "now": a.get("caption") or "", "role": a.get("role"),
+                                  **M.actor_load(a, self.pieces)})
                 continue
             queue = [s for s in a.get("queue") or [] if s.get("state") not in ("done", "failed", "skipped")]
             chars.append({
                 "id": aid, "x": a["x"], "y": a["y"], "now": a.get("caption") or "",
+                **M.actor_load(a, self.pieces),
                 "blocked_reason": next((s.get("blocked_reason") for s in queue
                                         if s.get("state") == "blocked"), None),
                 "thinking": a.get("planner") in ("thinking", "thinking_slowly"),

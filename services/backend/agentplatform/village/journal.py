@@ -164,14 +164,40 @@ class Journal:
 
 # --- ticking, shared by the live loop and replay ---------------------------------
 
+# World attributes that are not in a snapshot and survive a rolled-back command.
+_LIVE_ATTRS = ("handlers", "systems", "_out", "problems", "_social_private")
+CRASH_REASON = "the village could not do that (an internal error)"
+
+
+def _roll_back(world: World, before: dict[str, Any], lengths: dict[str, int]) -> None:
+    """Put `world` back as it was before a command that raised, in place: the
+    engine and its views hold this very object."""
+    keep = {k: world.__dict__[k] for k in _LIVE_ATTRS if k in world.__dict__}
+    for name, n in lengths.items():
+        del keep[name][n:]
+    world.__dict__.update({**type(world).from_snapshot(before).__dict__, **keep})
+
+
 def apply_command(world: World, cmd: Command) -> CommandResult:
-    """Apply one journal command and tag the events it emitted with its seq
-    (the live tick and recovery both go through here)."""
+    """Apply one journal command and tag the events it emitted with its seq.
+
+    The live tick and recovery both go through here, so this is the one place a
+    command that raises is caught: a journaled command is replayed at every boot,
+    and an exception that escaped would stop the engine for good. The world is
+    rolled back and the command refused, the same way live and on replay."""
     out = getattr(world, "_out", None)
-    before = len(out) if out is not None else 0
-    result = world.apply(cmd)
+    lengths = {k: len(world.__dict__[k]) for k in ("_out", "_social_private")
+               if isinstance(world.__dict__.get(k), list)}
+    saved = world.to_snapshot()
+    try:
+        result = world.apply(cmd)
+    except Exception:
+        log.exception("village: command %s (%s by %s) raised at tick %s; refused",
+                      cmd.seq, cmd.action, cmd.persona or cmd.source, world.tick)
+        _roll_back(world, saved, lengths)
+        result = CommandResult("refused", CRASH_REASON)
     if out is not None:
-        for ev in out[before:]:
+        for ev in out[lengths.get("_out", 0):]:
             ev.cmd_seq = cmd.seq
     return result
 

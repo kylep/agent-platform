@@ -12,6 +12,7 @@ advances the actor's active step by one tick and returns a status:
 `act` is the actor's persistent scratch dict (`actor["act"]`): every field is
 JSON so a snapshot taken mid-step resumes exactly.
 """
+from . import lively
 from . import materials as M
 from . import rules
 from .contract import LIMITS
@@ -59,7 +60,10 @@ def goto(w, a: dict, goal, stop: int = 0, chosen: bool = False) -> str:
     """Advance toward `goal` by this tick's movement. 'arrived' | 'moving' | 'unreachable'."""
     gx, gy = goal
     if stop == 0 and not passable(gx, gy):
-        stop = 2          # an impassable landmark (the pond): get close
+        # An impassable landmark (the pond): stand at its edge. The pond's own
+        # landmark is 5 tiles from dry land, so a fixed 2 could never arrive.
+        stop = next((r for r in range(2, 9) if any(
+            passable(gx + dx, gy + dy, w.bridge, w.paths) for dx in range(-r, r + 1) for dy in range(-r, r + 1))), 2)
     if cheb(a["x"], a["y"], gx, gy) <= stop:
         a["path"], a["pgoal"], a["acc"] = [], None, 0
         return "arrived"
@@ -121,7 +125,7 @@ def _slot_for(w, obj: dict, a: dict):
         if p["split"]:
             continue
         for i, s in enumerate(obj["slots"]):
-            if s["piece"] is None and s["m"] == p["m"]:
+            if s["piece"] is None and (s["m"] == p["m"] or p.get("special")):
                 return i, pid
     return None
 
@@ -141,7 +145,7 @@ ARG_HELP = {
     "walk": "target: a place name (square, dock, pond...), 'tile:x,y', a character or an object id",
     "pickup": "target: a material (wood, reeds, stone, seeds, clay), a source id or a loose piece id; hands must have room",
     "carry_to": "target: where to bring what you carry (place, character, object id), or '<object id>><place>' to move an object",
-    "drop": "optional target: where to put down everything you carry (default: here)",
+    "drop": "optional target: where to put down everything you carry (default: here); a character's id hands it to them",
     "place": "target: the object id (or project id) being built, with a matching piece carried; or 'tile:x,y' with stones for a path",
     "dismantle": "target: an object id",
     "repair": "target: an object id, or tool:hammer / tool:saw",
@@ -254,6 +258,9 @@ def precheck(w, a: dict, step: dict, strict: bool = False):
     if op == "say":
         if not (step.get("say") or t):
             return False, "nothing to say", None, True
+        early = lively.too_soon(w, step.get("say") or t)
+        if early:
+            return False, early, None, False
     return ok
 
 
@@ -398,7 +405,7 @@ def _op_visit(w, a, step, act, strict):
         if r != "arrived":
             return None
         act["there"] = True
-        w.emit("visit_started", a["id"], [step["target"]], f"{a['name']} is visiting {step['target']}")
+        w.emit("visit_started", a["id"], [step["target"]], f"{a['name']} is visiting {w.label(step['target'])}")
     if _timer(act, "linger", M.WORK["visit"]):
         w.emit("visit_ended", a["id"], [step["target"]], f"{a['name']} finished visiting")
         return "done"
@@ -426,7 +433,7 @@ def _op_look(w, a, step, act, strict):
 
 def _op_say(w, a, step, act, strict):
     line = step.get("say") or step.get("target") or ""
-    w.emit("say", a["id"], [], line[:LIMITS["say"]], {"line": line})
+    lively.speak(w, a, line)
     return "done"
 
 
@@ -509,6 +516,10 @@ def _op_drop(w, a, step, act, strict):
             return None
     if not _timer(act, "drop", M.WORK["drop"]):
         return None
+    to = w.actors.get(loc["id"]) if t and loc["kind"] == "actor" else None
+    if to is not None and to["kind"] == "character" and to is not a and a["carry"] and lively.show(w) is not None:
+        lively.give(w, a, to)
+        return "done"
     w.drop_all(a)
     return "done"
 
@@ -553,9 +564,17 @@ def _op_place(w, a, step, act, strict):
         w.resolve_outcome(a, step, out, [obj["id"]])
         return _failed(out.text)
     w.move_piece(pid, f"slot:{obj['id']}:{idx}")
+    helper = obj["owner"] != a["id"]
+    proj = w.projects.get(obj["project"])
+    if helper and proj is not None and a["id"] not in proj["helpers"]:
+        proj["helpers"].append(a["id"])
+    whose = f"{w.name(obj['owner'])}'s build: " if helper and obj["owner"] else ""
+    if p.get("special"):
+        obj["special"] = p["special"]
     w.emit("piece_placed", a["id"], [obj["id"], pid],
-           f"{a['name']} fitted {p['m']} into {obj['caption'] or obj['kind']}",
-           {"object": obj["id"], "slot": idx, "material": p["m"]})
+           f"{a['name']} fitted {p.get('special') or p['m']} into {whose}{obj['caption'] or obj['kind']}",
+           {"object": obj["id"], "slot": idx, "material": p["m"], "helper": helper,
+            "special": p.get("special")})
     if w.is_complete(obj):
         w.finish_object(a, obj, step)
     w.resolve_outcome(a, step, None, [obj["id"]])
@@ -659,7 +678,7 @@ def _op_plant(w, a, step, act, strict):
     if not seed or obj.get("crop"):
         return _blocked("waiting for seeds")
     w.destroy_piece(seed[0])
-    obj["crop"] = {"ripe_at": w.tick + M.GARDEN_RIPE_TICKS, "announced": False}
+    obj["crop"] = {"ripe_at": w.tick + M.GARDEN_RIPE_TICKS, "announced": False, "by": a["id"]}
     return "done"
 
 
@@ -693,7 +712,14 @@ def _move_object(w, a, step, act):
     dest = w.locate(place, a)
     if obj is None or dest is None:
         return _failed("can't move that")
-    dx, dy = dest["x"], dest["y"]
+    if "dest" not in act:
+        if obj.get("moving") and obj.get("to"):
+            act["dest"] = list(obj["to"])
+        elif w.rules.get("lively") == "on":
+            act["dest"] = list(lively.free_spot(w, dest["x"], dest["y"], skip=obj["id"]))
+        else:
+            act["dest"] = [dest["x"], dest["y"]]
+    dx, dy = act["dest"]
     if "mv" not in act:
         act["mv"] = "haul_pick" if obj.get("moving") else "goto"
     ph = act["mv"]

@@ -19,15 +19,16 @@ The pure builders take plain dicts so the tests and the routes share them;
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable
 
 from sqlalchemy import func, select
 
 from agentplatform.db import AgentDef, VillageEvent, VillageMark, VillageSession, VillageSnapshot
 
-from .contract import MAP_H, MAP_W, TICK_HZ
+from .contract import MAP_H, MAP_W, STEP_OPS, TICK_HZ
 from .glue import public_view
-from .mapdata import LANDMARKS
+from .mapdata import LANDMARKS, starting_sources
 from .store import CLIP_HALF_WINDOW_TICKS
 
 EMPTY_STRIP = "Nothing new was built last session."
@@ -41,7 +42,7 @@ FRAMES_MAX = 240
 HIGHLIGHT_MAX = 12       # per highlight list; `counts` keeps the true totals
 # Frequent kinds the replay thins (evenly, in SQL) to this many each; every
 # other story kind is kept whole, so a long day never loses its start.
-THIN_KINDS = ("say", "chatter", "step_blocked")
+THIN_KINDS = ("say", "chatter", "step_blocked", "pickup", "drop", "step_started", "step_done")
 THIN_MAX = 400
 # Frames further apart than this make the tweened motion a guess.
 APPROXIMATE_GAP_S = 90
@@ -58,7 +59,8 @@ CHANGE_KINDS = ("prompt_change_applied", "prompt_change_lapsed", "prompt_change_
 RECAP_KINDS = frozenset({*TODAY_RANK, *STRIP_RANK, *CHANGE_KINDS, "invite", "invite_answered",
                          "visit_started", "piece_placed", "say", "tell"})
 # What the replay plays back: the story, not the bookkeeping (no heartbeats,
-# per-step chatter, pickups or refused commands).
+# per-step chatter or refused commands). Pickups and drops are here for the
+# picture only (WORDLESS_KINDS).
 REPLAY_KINDS = frozenset({
     *RECAP_KINDS, "session_opened", "session_closing", "session_closed", "no_big_jobs",
     "walk_to_square", "quota_close", "character_joined", "project_started", "project_cancelled",
@@ -66,19 +68,44 @@ REPLAY_KINDS = frozenset({
     "shared_meal", "guess_made", "visit_ended", "pull_set", "moment_marked",
     "resident_created", "chatter", "wish_created", "wish_expired", "rain_notice",
     "rain_started", "rain_stopped", "goals_set", "plan_dropped", "step_blocked",
+    "pickup", "drop", "act_started", "gift_given", "prize_found", "prize_taken", "celebration",
+    "step_started", "step_done",
 })
 DATA_KEYS = ("object", "kind", "x", "y", "together", "reply", "material", "level")
+# More keys, only for the kinds whose emitter is known to put plain ids there.
+KIND_DATA_KEYS = {"pickup": ("from", "piece"), "drop": ("pieces", "materials"),
+                  "project_started": ("project", "size", "slots"), "guess_resolved": ("ok",),
+                  "object_first_ready": ("owner",),
+                  "step_started": ("op", "target"), "step_done": ("op", "target"),
+                  "piece_placed": ("slot", "helper"), "act_started": ("act",),
+                  "gift_given": ("to", "materials", "pieces", "swap"), "prize_found": ("piece",),
+                  "prize_taken": ("piece",), "celebration": ("objects", "lit")}
+# Sent without their sentence, so they never crowd the replay's captions.
+STEP_KINDS = frozenset({"step_started", "step_done"})
+WORDLESS_KINDS = frozenset({"pickup", "drop"}) | STEP_KINDS
+# A step's target and id are the planner's own strings: only ids and places the
+# world made leave, whatever the stored row says.
+_TARGET_RE = re.compile(r"o\d+|tile:\d{1,2},\d{1,2}")
+_SOURCES = starting_sources()
+_TARGETS = frozenset({*LANDMARKS, *(s["id"] for s in _SOURCES)})
 
 
 # --- rows → plain public dicts ---------------------------------------------------------
 
 def public_event(e: Any) -> dict[str, Any]:
     get = (lambda k: e.get(k)) if isinstance(e, dict) else (lambda k: getattr(e, k, None))
-    data = get("data") or {}
-    return {"seq": get("seq"), "tick": int(get("tick") or 0), "kind": get("kind"),
-            "actor": get("actor"), "subjects": list(get("subjects") or []),
-            "public_text": get("public_text"),
-            "data": {k: data[k] for k in DATA_KEYS if k in data}}
+    data, kind = get("data") or {}, get("kind")
+    keys = DATA_KEYS + KIND_DATA_KEYS.get(kind, ())
+    step = kind in STEP_KINDS
+    if step:
+        target = data.get("target")
+        ok = isinstance(target, str) and (target in _TARGETS or _TARGET_RE.fullmatch(target))
+        keys, data = ("op", "target"), {"op": data.get("op") if data.get("op") in STEP_OPS else None,
+                                        "target": target if ok else None}
+    return {"seq": get("seq"), "tick": int(get("tick") or 0), "kind": kind,
+            "actor": get("actor"), "subjects": [] if step else list(get("subjects") or []),
+            "public_text": None if kind in WORDLESS_KINDS else get("public_text"),
+            "data": {k: data[k] for k in keys if k in data}}
 
 
 def _live(events: Iterable[Any]) -> list[dict[str, Any]]:
@@ -201,10 +228,12 @@ def highlights(events: Iterable[Any], marks: Iterable[Any], *views: dict | None)
     for e in evs:
         k, oid = e["kind"], e["data"].get("object")
         if k == "object_first_ready":
-            built.append({"actor": e["actor"], "object": oid,
+            # Its owner built it, whoever fitted the last piece; None is everyone's.
+            maker = e["data"]["owner"] if "owner" in e["data"] else e["actor"]
+            built.append({"actor": maker, "object": oid,
                           "what": _what(oid, *views) or e["public_text"] or "something",
                           "tick": e["tick"]})
-            bump(e["actor"], "built")
+            bump(maker, "built")
         elif k == "piece_placed":
             bump(e["actor"], "placed")
         elif k in ("say", "tell"):
@@ -228,7 +257,7 @@ def highlights(events: Iterable[Any], marks: Iterable[Any], *views: dict | None)
 
 def headline(h: dict[str, Any], names: dict[str, str]) -> str:
     n = h["counts"]
-    parts = [f"{_name(names, b['actor'])} built {b['what']}" for b in h["built"][:2]]
+    parts = [f"{_name(names, b['actor']) if b['actor'] else 'Everyone'} built {b['what']}" for b in h["built"][:2]]
     if n["built"] > 2:
         parts.append(f"{n['built'] - 2} more things went up")
     if n["wishes"]:
@@ -267,20 +296,31 @@ def replay_frame(state: dict[str, Any], tick: int) -> dict[str, Any]:
     return _frame({"tick": tick, "kind": "replay", "state": state})
 
 
+# What lies on the ground, kept small: a source is its id and how much is left (where
+# it stands never changes: the replay's own `sources`). None in frames saved before
+# 2026-12-31.
+GROUND_KEYS = ("loose", "sources", "paths", "pond")
+
+
 def _frame(snap: dict[str, Any]) -> dict[str, Any]:
     state = snap.get("state")
     tick = int(snap.get("tick") or 0)
     if isinstance(state, dict) and isinstance(state.get("frame"), dict):
-        return {**state["frame"], "tick": tick, "kind": snap.get("kind")}
+        return {**dict.fromkeys(GROUND_KEYS), **state["frame"], "tick": tick, "kind": snap.get("kind")}
     view = _view(state)
     if view is None:
         return {"tick": tick, "kind": snap.get("kind"), "characters": [], "residents": [],
-                "objects": [], "weather": None}
-    keep = ("id", "name", "x", "y", "now", "say", "blocked_reason", "thinking", "owner", "wish")
+                "objects": [], "weather": None, **dict.fromkeys(GROUND_KEYS)}
+    keep = ("id", "name", "x", "y", "now", "say", "blocked_reason", "thinking", "owner", "wish",
+            "role", "carry", "cart")
     return {"tick": tick, "kind": snap.get("kind"),
             "characters": [{k: a.get(k) for k in keep} for a in view["characters"]],
             "residents": [{k: a.get(k) for k in keep} for a in view["residents"]],
-            "objects": view["objects"], "weather": view["weather"]}
+            "objects": view["objects"], "weather": view["weather"],
+            "loose": [{k: p[k] for k in ("id", "m", "x", "y", "special") if p.get(k) is not None}
+                      for p in view["loose"]],
+            "sources": {x["id"]: x["amount"] for x in view["sources"]},
+            "paths": view["paths"], "pond": view["pond"]}
 
 
 def _sample(snaps: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
@@ -326,6 +366,8 @@ def build_replay(session: dict[str, Any], events: Iterable[Any], snapshots: Iter
     return {"session": session, "recap": rc, "tick_start": start, "tick_end": end,
             "approximate": max_gap_s > APPROXIMATE_GAP_S, "max_gap_s": max_gap_s,
             "map": {"w": MAP_W, "h": MAP_H}, "places": {k: list(v) for k, v in sorted(LANDMARKS.items())},
+            "sources": [{"id": x["id"], "kind": x["kind"], "material": x["m"], "x": x["x"], "y": x["y"]}
+                        for x in _SOURCES],
             "faces": faces or {},
             "frames": frames, "events": story, "moments": moments(marks), "plan": plan,
             "new_objects": new}
@@ -353,7 +395,8 @@ async def load_story(s, session_id: str) -> list[VillageEvent]:
         func.row_number().over(partition_by=VillageEvent.kind, order_by=VillageEvent.seq).label("rn"),
         func.count().over(partition_by=VillageEvent.kind).label("n"),
     ).where(*_events_where(session_id), VillageEvent.kind.in_(THIN_KINDS)).subquery()
-    every = (ranked.c.n + (THIN_MAX - 1)) / THIN_MAX           # integer ceil(n / THIN_MAX)
+    # `//`: `/` is true division, and Postgres' `% 1.16` keeps 3 rows of 65.
+    every = (ranked.c.n + (THIN_MAX - 1)) // THIN_MAX          # ceil(n / THIN_MAX)
     picked = select(ranked.c.seq).where((ranked.c.rn - 1) % every == 0)
     rows += list((await s.execute(select(VillageEvent).where(VillageEvent.seq.in_(picked))
                                   .order_by(VillageEvent.seq))).scalars())

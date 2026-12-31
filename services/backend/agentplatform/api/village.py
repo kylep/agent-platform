@@ -15,12 +15,11 @@ and the stream leave them out, and snapshot state is filtered by key allowlist p
 deny list, so a field the engine adds later cannot leak by accident.
 
 The live stream follows the durable `village_events` rows (Postgres is the
-source of truth, plan §11) and re-emits the latest snapshot's positions as
-`frame` events. The 2 Hz `village.frames` Kafka topic is not consumed yet:
-the topic specs belong to the engine unit, and a late joiner needs the pg
-snapshot first either way."""
+source of truth, plan §11) and passes on the engine's 2 Hz `village.frames`
+from memory, with the latest snapshot's positions as the fallback."""
 import asyncio
 import importlib
+from collections import deque
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -45,13 +44,16 @@ ADMIN = require_role()  # no roles listed: admin only (the console's Gate)
 VILLAGE_TOOL = "mcp__platform__village"
 
 EVENT_PAGE = 200
-STREAM_POLL_S = 1.0
-FRAME_EVERY_S = 2.0
+STREAM_POLL_S = 1.0       # Postgres: new event rows, the session
+FRAME_EVERY_S = 2.0       # Postgres: the snapshot the frames fall back to
+FRAME_CHECK_S = 0.1       # memory only: engine frames waiting to be sent
+SNAPSHOT_LEAD_TICKS = int(FRAME_EVERY_S * contract.TICK_HZ)
 
 # Snapshot state keys a spectator may see, and names that are private wherever
 # they appear in the tree.
 SNAPSHOT_KEYS = ("tick", "time", "map", "characters", "residents", "objects", "projects",
-                 "sources", "piles", "weather", "pond", "path_wear", "places")
+                 "sources", "piles", "weather", "pond", "path_wear", "places",
+                 "loose", "paths", "bridge", "broken_tools", "show")
 PRIVATE_KEYS = frozenset({
     "notes", "note", "knowledge", "brief", "persona_brief", "wait_delta", "delta",
     "section", "section_before", "section_after", "how_i_play", "play_section",
@@ -628,9 +630,18 @@ async def put_settings(body: ViewerSettingsPatch, request: Request,
 # frames; the snapshot is the fallback when no frame has arrived (Kafka down,
 # a pod just started). Frames pass the same allowlist + private-name scrub.
 
-FRAME_CHAR_KEYS = ("id", "x", "y", "now", "blocked_reason", "thinking", "steps")
+FRAME_CHAR_KEYS = ("id", "x", "y", "now", "blocked_reason", "thinking", "steps", "carry", "cart")
 FRAME_STEP_KEYS = ("op", "target", "say", "state", "blocked_reason")
-FRAME_RESIDENT_KEYS = ("id", "x", "y", "owner")
+FRAME_RESIDENT_KEYS = ("id", "x", "y", "owner", "now", "role", "carry", "cart")
+
+
+def _allow(actor: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    """`keys` of one actor; `carry` can only ever be a list of material names."""
+    out = {k: actor[k] for k in keys if k in actor}
+    if "carry" in out:
+        carry = out["carry"] if isinstance(out["carry"], list) else []
+        out["carry"] = [m for m in carry if m in contract.MATERIALS]
+    return out
 
 
 def public_frame(raw: dict[str, Any]) -> dict[str, Any]:
@@ -640,25 +651,28 @@ def public_frame(raw: dict[str, Any]) -> dict[str, Any]:
     for c in raw.get("characters") or []:
         if not isinstance(c, dict) or "id" not in c:
             continue
-        out = {k: c[k] for k in FRAME_CHAR_KEYS if k in c and k != "steps"}
+        out = _allow(c, tuple(k for k in FRAME_CHAR_KEYS if k != "steps"))
         if isinstance(c.get("steps"), list):
             out["steps"] = [{k: s[k] for k in FRAME_STEP_KEYS if k in s}
                             for s in c["steps"][:MAX_PUBLIC_STEPS] if isinstance(s, dict)]
         chars.append(out)
-    residents = [{k: r[k] for k in FRAME_RESIDENT_KEYS if k in r}
+    residents = [_allow(r, FRAME_RESIDENT_KEYS)
                  for r in raw.get("residents") or [] if isinstance(r, dict) and "id" in r]
     return {"characters": chars, "residents": residents}
 
 
 class VillageFrames:
-    """The newest public frame per session, fed by a `village.frames`
-    consumer on the API's lifespan (a fresh group per pod, from `latest`:
-    a frame is only worth its newest value)."""
+    """The newest public frames per session, fed by a `village.frames`
+    consumer on the API's lifespan (a fresh group per pod, from `latest`).
+    A few recent ones are kept so each open stream can send every frame once,
+    in order; a stream that falls further behind skips ahead."""
 
     KEEP = 8      # sessions remembered; only the live one matters
+    RECENT = 6    # frames per session: 3 s at 2 Hz
 
     def __init__(self):
         self.latest: dict[str, dict[str, Any]] = {}
+        self.recent: dict[str, deque[dict[str, Any]]] = {}
 
     def put(self, session_id: str, tick: int, frame: dict[str, Any]) -> None:
         cur = self.latest.get(session_id)
@@ -666,11 +680,21 @@ class VillageFrames:
             return
         self.latest.pop(session_id, None)
         self.latest[session_id] = {"tick": int(tick), **public_frame(frame)}
+        self.recent.setdefault(session_id, deque(maxlen=self.RECENT)).append(self.latest[session_id])
         while len(self.latest) > self.KEEP:
-            self.latest.pop(next(iter(self.latest)))
+            gone = next(iter(self.latest))
+            self.latest.pop(gone)
+            self.recent.pop(gone, None)
 
     def get(self, session_id: str) -> dict[str, Any] | None:
         return self.latest.get(session_id)
+
+    def since(self, session_id: str, tick: int | None) -> list[dict[str, Any]]:
+        """Frames after `tick`, oldest first; just the newest for a new viewer."""
+        if tick is None:
+            newest = self.latest.get(session_id)
+            return [newest] if newest is not None else []
+        return [f for f in self.recent.get(session_id, ()) if f["tick"] > tick]
 
     async def run(self, consumer, producer=None) -> None:
         await consume_forever(consumer, producer, self._on_message)
@@ -704,7 +728,7 @@ def _positions(state: dict[str, Any]) -> list[dict[str, Any]]:
     chars = state.get("characters") or []
     items = ([{"id": k, **v} for k, v in chars.items() if isinstance(v, dict)]
              if isinstance(chars, dict) else [c for c in chars if isinstance(c, dict)])
-    keep = ("id", "x", "y", "target", "speed", "now", "path")
+    keep = ("id", "x", "y", "target", "speed", "now", "path", "carry", "cart")
     return [{k: c[k] for k in keep if k in c} for c in items]
 
 
@@ -712,9 +736,9 @@ def _positions(state: dict[str, Any]) -> list[dict[str, Any]]:
 async def stream(request: Request, session_id: str | None = None, after: int = 0,
                  caller: str = Depends(ADMIN)):
     """SSE: `event` frames (public narrative rows past the cursor), `frame`
-    frames every ~2 s (the engine's live `village.frames` when this pod has
-    one, else positions from the latest snapshot), `session` frames when the
-    session or its state changes, a heartbeat in between."""
+    frames (each of the engine's 2 Hz `village.frames` as it reaches this pod,
+    else positions from the latest snapshot, checked every ~2 s), `session`
+    frames when the session or its state changes, a heartbeat in between."""
     sf = request.app.state.session_factory
     cookie = stream_cookie(request)
     frames = _frames(request)
@@ -747,12 +771,15 @@ async def stream(request: Request, session_id: str | None = None, after: int = 0
                 cursor = r.seq
                 yield relay_api._frame("event", event_out(r))
                 sent = True
-            live = frames.get(sess.id) if (frames and sess is not None and snap is not None) else None
-            if live is not None and (last_tick is None or live["tick"] > last_tick):
-                last_tick = live["tick"]
-                yield relay_api._frame("frame", {"session_id": sess.id, **live})
+            live = frames.since(sess.id, last_tick) if (frames and sess is not None) else []
+            for f in live:
+                last_tick = f["tick"]
+                yield relay_api._frame("frame", {"session_id": sess.id, **f})
                 sent = True
-            elif snap is not None and (last_tick is None or snap.tick > last_tick):
+            # A snapshot can reach us a moment before the frame of the same tick:
+            # it only stands in once the frames are a whole check behind it.
+            behind = 0 if last_tick is None or not (frames and frames.get(sess.id)) else SNAPSHOT_LEAD_TICKS
+            if snap is not None and not live and (last_tick is None or snap.tick > last_tick + behind):
                 last_tick = snap.tick
                 yield relay_api._frame("frame", {
                     "session_id": sess.id, "tick": snap.tick,
@@ -760,7 +787,15 @@ async def stream(request: Request, session_id: str | None = None, after: int = 0
                 sent = True
             if not sent:
                 yield ": heartbeat\n\n"
-            await asyncio.sleep(STREAM_POLL_S)
+            # Until the next Postgres poll, pass on engine frames as they arrive.
+            waited = 0.0
+            while waited < STREAM_POLL_S:
+                nap = min(FRAME_CHECK_S, STREAM_POLL_S - waited)
+                await asyncio.sleep(nap)
+                waited += nap
+                for f in (frames.since(sess.id, last_tick) if (frames and sess is not None) else []):
+                    last_tick = f["tick"]
+                    yield relay_api._frame("frame", {"session_id": sess.id, **f})
             since_frame += STREAM_POLL_S
 
     return StreamingResponse(gen(), media_type="text/event-stream",
