@@ -166,7 +166,8 @@ resources:
       memory: 256Mi
       cpu: 100m
     limits:
-      memory: 256Mi
+      # The scheduler runs in here too: out of memory means no cron (OPS-77).
+      memory: 384Mi
   recorder:
     requests:
       memory: 256Mi
