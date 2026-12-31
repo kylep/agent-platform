@@ -120,6 +120,7 @@ export function createDirector(sight: Sight = () => 1, home = { x: 0, z: 2 }): D
   }
 
   function fromCue(m: SceneModel, c: Cue) {
+    if (c.type === "party" || c.type === "act") return start(m, { kind: c.type === "party" ? "crane" : "wide", x: c.x, z: c.z }, c.interest);
     if (crowd(m, c.x, c.z, c.interest)) return;
     const a = find(m, c.actor), b = find(m, c.other);
     const pair = a && b && Math.hypot(a.x - b.x, a.z - b.z) < 5;
