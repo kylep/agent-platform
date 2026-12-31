@@ -8,7 +8,7 @@ turns a World snapshot into the spectator shape the API serves.
 from typing import Any, Callable
 
 from . import objects as objects_unit
-from . import residents, selfevo, social, tasks, weather
+from . import lively, residents, selfevo, social, tasks, weather
 from .contract import LIMITS, MAP_H, MAP_W, TICK_HZ, VIEW_RADIUS, Event
 from .mapdata import LANDMARKS, cheb
 from .materials import COLOURS, FACINGS, GARDEN_RIPE_TICKS, POND_CYCLE, WEAR_BROKEN, WORK, actor_load
@@ -100,6 +100,7 @@ def install_world(world) -> None:
         unit.install(world)
     social.install(world)
     selfevo.install(world)
+    lively.install(world)          # last: it reads what the other systems emitted
 
 
 # --- planner.WorldView over the World ------------------------------------------
@@ -131,7 +132,20 @@ class EngineView:
 
     def queue_seconds(self, persona: str) -> float:
         a = self._actor(persona)
-        return estimate_seconds(a["queue"]) if a else float("inf")
+        if a is None:
+            return float("inf")
+        if lively.show(self._world()) is not None:      # blocked steps and rests are not work ahead
+            return estimate_seconds([s for s in a["queue"] if lively.busy(s)])
+        return estimate_seconds(a["queue"])
+
+    def show(self, persona: str) -> dict[str, Any] | None:
+        """lively.py: the `show` block, with `hint` when the list shows nothing."""
+        w, a = self._world(), self._actor(persona)
+        block = lively.view(w, a) if a else None
+        if block is None:
+            return None
+        hint = lively.hint(w, a)
+        return {**block, **({"hint": hint} if hint else {})}
 
     def _state(self, persona: str) -> dict[str, Any]:
         w, a = self._world(), self._actor(persona)
@@ -242,6 +256,7 @@ def _public_object(o: dict) -> dict[str, Any]:
     ripe_at, load = crop.get("ripe_at"), len(rack.get("pieces") or [])
     return {"id": o["id"], "kind": o.get("kind"), "name": o.get("caption"), "x": o["x"], "y": o["y"],
             "ready": bool(o.get("ready")), "owner": o.get("owner"),
+            "centrepiece": bool(o.get("centrepiece")), "special": o.get("special"),
             "filled": sum(1 for s in slots if s.get("piece")), "size": len(slots),
             "slots": [{"m": s.get("m"), "filled": bool(s.get("piece"))} for s in slots],
             "wear": wear, "cracked": bool(o.get("cracked")), "broken": wear >= WEAR_BROKEN,
@@ -260,7 +275,8 @@ def _loose(pieces: dict) -> list[dict[str, Any]]:
         if kind == "tile":
             x, y = xy.split(",")
             out.append({"id": pid, "m": p.get("m"), "x": int(x), "y": int(y),
-                        "wet": bool(p.get("wet")), "aside": p.get("aside")})
+                        "wet": bool(p.get("wet")), "aside": p.get("aside"),
+                        "special": p.get("special")})
     return out
 
 
@@ -278,11 +294,14 @@ def public_view(state: dict[str, Any]) -> dict[str, Any]:
                  "state": p.get("state"), "object_id": p.get("object_id")}
                 for _, p in sorted((state.get("projects") or {}).items())]
     rain, pond = state.get("rain") or {}, state.get("pond")
+    show = (state.get("session") or {}).get("show")
     return {"tick": state.get("tick"), "map": {"w": MAP_W, "h": MAP_H}, "characters": chars,
             "residents": residents, "objects": objects, "sources": sources, "projects": projects,
             "weather": {"raining": bool(rain.get("raining")), "wetness": rain.get("wetness", 0)},
             "loose": _loose(pieces), "paths": [list(t) for t in state.get("paths") or []],
             "bridge": [list(t) for t in state.get("bridge") or []],
+            "show": {"act": show["act"], "centrepiece": show["centre"], "prize": show["prize"],
+                     "celebrating": show["party"]} if show else None,
             "pond": {"level": POND_CYCLE[(pond.get("idx") or 0) % len(POND_CYCLE)]} if pond else None,
             "broken_tools": sorted(k for k, t in (state.get("tools") or {}).items() if t.get("broken")),
             "places": {k: list(v) for k, v in sorted(LANDMARKS.items())}}

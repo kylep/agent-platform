@@ -53,7 +53,7 @@ SNAPSHOT_LEAD_TICKS = int(FRAME_EVERY_S * contract.TICK_HZ)
 # they appear in the tree.
 SNAPSHOT_KEYS = ("tick", "time", "map", "characters", "residents", "objects", "projects",
                  "sources", "piles", "weather", "pond", "path_wear", "places",
-                 "loose", "paths", "bridge", "broken_tools")
+                 "loose", "paths", "bridge", "broken_tools", "show")
 PRIVATE_KEYS = frozenset({
     "notes", "note", "knowledge", "brief", "persona_brief", "wait_delta", "delta",
     "section", "section_before", "section_after", "how_i_play", "play_section",

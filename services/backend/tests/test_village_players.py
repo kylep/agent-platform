@@ -394,6 +394,8 @@ async def test_three_players_end_to_end_in_a_p1_world(sf, producer, seed_agent, 
     assert done.result().state == "applied" and w.actors["kai"]["queue"][0]["id"] == "k1"
 
     # --- a restart mid-session replays the join to the same world --------------------
+    while eng.world.tick % c.HEARTBEAT_EVERY_TICKS:       # recovery runs to the newest saved event
+        _ticks(eng, 1)
     await eng.writer.flush()
     live_hash, live_tick = eng.world.state_hash(), eng.world.tick
     again = engine()

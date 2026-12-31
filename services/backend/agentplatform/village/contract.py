@@ -107,7 +107,9 @@ EVENT_KINDS = (
     "guess_made", "guess_resolved", "rule_outcome",
     # speech and social
     "say", "tell", "invite", "invite_answered", "visit_started", "visit_ended",
-    "pull_set", "moment_marked",
+    "pull_set", "moment_marked", "gift_given",
+    # the show (lively.py): the arc, the one scarce find, the finale
+    "act_started", "prize_found", "prize_taken", "celebration",
     # residents
     "habit_started", "habits_edited", "goals_set", "resident_created", "resident_edited",
     "resident_retired", "chatter", "wish_created", "wish_granted", "wish_expired",
@@ -140,12 +142,13 @@ RULE_CHOICES: dict[str, tuple[str, ...]] = {
     "spectator_queue_visibility": ("next3_over_head,next5_on_click", "now_only"),
     "play_section_scope": ("village_only", "everywhere"),
     "chatter": ("on", "off"),
+    "lively": ("on", "off"),
 }
 
 DEFAULT_RULES: dict[str, Any] = {
     **{k: v[0] for k, v in OPEN_FOR_PAI.items()},
     "spectator_queue_visibility": "next3_over_head,next5_on_click",
-    "closing": {"no_big_jobs_min": 10, "walk_to_square_min": 3},
+    "closing": {"no_big_jobs_min": 4, "walk_to_square_min": 3},
     "auto_schedule": False,
     "session_start_local": "12:00",
     "session_tz": "America/Toronto",
@@ -168,6 +171,7 @@ DEFAULT_RULES: dict[str, Any] = {
     "play_section_max_chars": 1500,
     "prompt_edits_per_session": 3,
     "rain_notice_s": 60,
+    "lively": "on",                # lively.py: the arc and spare-time building
     "chatter": "on",               # §8: residents' templated lines; a Settings toggle
     # §13: all three from Phase 2 (P1 ran ["pai"]). A name missing from the
     # world joins at the next session open; a name dropped from here sleeps.

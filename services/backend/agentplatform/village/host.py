@@ -26,7 +26,7 @@ from typing import Any
 from sqlalchemy import func, select
 
 from agentplatform.db import AgentDef, Run, RunState, VillageNote, VillageRun, utcnow
-from agentplatform.village import actions, glue, prompts, runs, selfevo, social
+from agentplatform.village import actions, glue, lively, prompts, runs, selfevo, social
 from agentplatform.village import contract as c
 from agentplatform.village import reflection as R
 from agentplatform.village.commands import Caller, CommandPort, Refused, build_app
@@ -605,6 +605,7 @@ class Village:
                          if c.REFLECTION in c.ACTION_ROLES[k] and k in actions.HANDLERS)
         return R.ReflectionBrief(
             block_list="\n".join(blocks),
+            watched=json.dumps(lively.watched(w, a)) if a and lively.show(w) else "",
             goals_habits=json.dumps({"goals": a.get("goals") or [], "habits": a.get("habits") or [],
                                      "queue": glue._queue(a) if a else []}, ensure_ascii=False),
             recent_events="\n".join(own), residents="\n".join(residents),

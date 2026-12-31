@@ -225,9 +225,9 @@ def test_edit_queue_ops_and_versions():
                        {"op": "remove", "step_id": "zzz"},
                        {"op": "append", "steps": [{"op": "walk", "target": "square", "id": "c"}]}])
     assert res.state == "applied"
-    assert [r["state"] for r in res.data["ops"]] == ["applied", "refused", "refused"]   # dup id refused
+    assert [r["state"] for r in res.data["ops"]] == ["applied", "refused", "applied"]   # a reused id gets a new one
     assert "no step 'zzz'" in res.data["ops"][1]["reason"]
-    assert [s["id"] for s in a["queue"]] == ["a", "b2", "c"]
+    assert [s["id"] for s in a["queue"]][:3] == ["a", "b2", "c"] and len({s["id"] for s in a["queue"]}) == 4
     edit(w, ops=[{"op": "clear_from", "step_id": "b2"}])
     assert [s["id"] for s in a["queue"]] == ["a"]
     assert a["finished"]["c"] == "skipped"

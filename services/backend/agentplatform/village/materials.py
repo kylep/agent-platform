@@ -18,7 +18,7 @@ MATERIAL_SET = frozenset(MATERIALS)
 SOURCE_KINDS = {
     "tree": {"m": "wood", "max": 3, "regrow": secs(120), "label": "the trees"},
     "reed_patch": {"m": "reeds", "max": 4, "regrow": secs(90), "label": "the reed beds"},
-    "stone_pile": {"m": "stone", "max": 12, "regrow": secs(180), "label": "the stone pile"},
+    "stone_pile": {"m": "stone", "max": 12, "regrow": secs(60), "label": "the stone pile"},
     "seed_spot": {"m": "seeds", "max": 2, "regrow": secs(150), "label": "the seed spots"},
     "clay_bank": {"m": "clay", "max": 8, "regrow": secs(240), "label": "the clay bank"},
 }

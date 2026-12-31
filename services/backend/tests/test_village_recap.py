@@ -220,6 +220,44 @@ def test_replay_frames_carry_loads_and_full_objects():
     assert "carry" not in rep["frames"][1]["characters"][0]       # saved before the field existed
 
 
+def test_steps_sites_and_flags_replay_with_ids_and_places_only():
+    before, after = _states()
+    events = [_ev(1, 1, "step_started", "pai", f"Pai: {NOTE}",
+                  {"step": NOTE, "op": "place", "habit": False, "target": "o12"}, subjects=[NOTE]),
+              _ev(2, 2, "step_done", "pai", NOTE, {"op": "walk", "target": "dock", "reason": NOTE}),
+              _ev(3, 3, "step_started", "kai", NOTE, {"op": NOTE, "target": NOTE}),
+              _ev(4, 4, "project_started", "kai", "Kai plans: A tiny mill",
+                  {"project": "j1", "object": "o13", "function": "look", "size": 2, "x": 5, "y": 6,
+                   "kind": "ornament", "slots": ["wood", "reeds"], "note": NOTE}),
+              _ev(5, 5, "guess_resolved", "olu", "Olu's flag was right", {"ok": True, "guess": NOTE, "claim": NOTE})]
+    rep = R.build_replay(_session(), events, [_snap(0, "open", before), _snap(900, "close", after)], [])
+    start, done, odd, site, flag = rep["events"]
+    assert start["data"] == {"op": "place", "target": "o12"} and start["subjects"] == []
+    assert done["data"] == {"op": "walk", "target": "dock"} and done["public_text"] is None
+    assert odd["data"] == {"op": None, "target": None}
+    assert site["data"] == {"object": "o13", "kind": "ornament", "x": 5, "y": 6, "project": "j1", "size": 2,
+                            "slots": ["wood", "reeds"]}
+    assert flag["data"] == {"ok": True}
+    assert NOTE not in repr(rep)
+
+
+def test_replay_frames_carry_what_lies_on_the_ground():
+    before, after = _states()
+    after["pieces"] = {"p1": {"id": "p1", "m": "stone", "loc": "tile:4,5", "wet": True, "aside": "pai",
+                              "special": "the blue driftglass", "note": NOTE},
+                       "p2": {"id": "p2", "m": "wood", "loc": "carry:pai"}}
+    after["paths"] = [[9, 9]]
+    after["sources"]["tree1"]["amount"] = 1
+    old = {"frame": {"characters": [], "objects": []}}
+    rep = R.build_replay(_session(), [], [_snap(0, "open", before), _snap(5, "replay", old),
+                                          _snap(900, "close", after)], [])
+    last = rep["frames"][-1]
+    assert last["loose"] == [{"id": "p1", "m": "stone", "x": 4, "y": 5, "special": "the blue driftglass"}]
+    assert last["paths"] == [[9, 9]] and last["pond"] == {"level": 1} and last["sources"]["tree1"] == 1
+    assert rep["frames"][1]["loose"] is None and rep["frames"][1]["pond"] is None    # saved before the fields
+    assert {s["id"] for s in rep["sources"]} == set(last["sources"]) and NOTE not in repr(rep)
+
+
 # --- the routes -------------------------------------------------------------------------
 
 async def _seed(sf):

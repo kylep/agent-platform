@@ -146,16 +146,18 @@ def test_the_spectator_fields_are_an_exact_allowlist():
     assert token not in repr(st)
 
     assert set(st) == {"tick", "map", "characters", "residents", "objects", "projects", "sources",
-                       "weather", "places", "loose", "paths", "bridge", "pond", "broken_tools"}
+                       "weather", "show", "places", "loose", "paths", "bridge", "pond", "broken_tools"}
     (obj,) = st["objects"]
     assert obj == {"id": o["id"], "kind": "garden_bed", "name": "a bed", "x": o["x"], "y": o["y"],
                    "ready": False, "owner": "pai", "filled": 1, "size": 2,
+                   "centrepiece": False, "special": None,
                    "slots": [{"m": "wood", "filled": True}, {"m": "wood", "filled": False}],
                    "wear": 10, "cracked": True, "broken": True,
                    "decor": {"facing": "east", "colour": "red"},
                    "crop": {"ripe_at": 2000, "planted_at": 80},
                    "rack": {"load": 1, "done_at": 400}, "moving": True}
-    assert st["loose"] == [{"id": loose, "m": "clay", "x": 5, "y": 6, "wet": True, "aside": "pai"}]
+    assert st["loose"] == [{"id": loose, "m": "clay", "x": 5, "y": 6, "wet": True, "aside": "pai",
+                            "special": None}]
     assert st["paths"] == [[9, 9]] and st["bridge"] == [[30, 6]]
     assert st["pond"] == {"level": 1} and st["broken_tools"] == ["saw"]
     keys = {"id", "name", "kind", "x", "y", "now", "say", "steps", "blocked_reason", "planner",

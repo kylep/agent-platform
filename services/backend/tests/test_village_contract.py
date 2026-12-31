@@ -169,7 +169,7 @@ def test_config_defaults():
             "reflection_slots", "reflection_every_min", "reflection_timeout_s",
             "final_slot_before_end_min", "reflection_memory_writes", "play_section_scope",
             "play_section_max_chars", "prompt_edits_per_session", "rain_notice_s", "players",
-            "chatter"}
+            "chatter", "lively"}
     assert set(c.DEFAULT_RULES) == keys
     assert len(c.OPEN_FOR_PAI) == 7
     assert {k: c.DEFAULT_RULES[k] for k in c.OPEN_FOR_PAI} == {
@@ -184,7 +184,7 @@ def test_config_defaults():
 
 def test_merged_rules_overlays_without_mutating_defaults():
     rules = c.merged_rules({"closing": {"walk_to_square_min": 5}, "players": ["pai", "kai"]})
-    assert rules["closing"] == {"no_big_jobs_min": 10, "walk_to_square_min": 5}
+    assert rules["closing"] == {"no_big_jobs_min": 4, "walk_to_square_min": 5}
     assert rules["players"] == ["pai", "kai"]
     rules["lengths"]["normal"] = 1
     assert c.DEFAULT_RULES["lengths"]["normal"] == 60
