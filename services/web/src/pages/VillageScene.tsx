@@ -3,6 +3,8 @@ import { Link } from "react-router-dom";
 import { Button } from "@ap/ui/button";
 import { api } from "../api";
 import { useTitle } from "../lib/title";
+import ChatWindow from "../components/village/ChatWindow";
+import { type ChatLine, createChat, replayChat } from "../village3d/chat";
 import { isRunning, openFeed } from "../village3d/feed";
 import { createReplay, createSim, type RawEvent, type RawFrame, type RawReplay, type RawState } from "../village3d/sim";
 import type { VillageScene as Scene } from "../village3d/scene";
@@ -17,6 +19,9 @@ const PLAYERS = [
   { id: "olu", name: "Olu", face: "🐝" },
 ];
 
+/** The scene plays about this far behind the game, so the talk waits for it. */
+const SCENE_DELAY_MS = 2000;
+
 type Mode = "loading" | "live" | "replay" | "resting" | "unavailable" | "signed-out";
 
 export default function VillageScene() {
@@ -26,6 +31,7 @@ export default function VillageScene() {
   const [mode, setMode] = useState<Mode>("loading");
   const [following, setFollowing] = useState<string | null>(null);
   const [sound, setSound] = useState(false);
+  const [lines, setLines] = useState<ChatLine[]>([]);
 
   const follow = useCallback((id: string | null) => {
     setFollowing(id);
@@ -36,6 +42,8 @@ export default function VillageScene() {
     const el = canvas.current!;
     let stop = false;
     let feed: { close(): void } | null = null;
+    let reading: { close(): void } | null = null;
+    const chat = createChat(setLines);
 
     (async () => {
       const first = await api<RawState & { terrain: string[]; session: { state: string } | null }>("/api/village/state");
@@ -52,6 +60,9 @@ export default function VillageScene() {
       const showLive = () => {
         if (showing === "live") return;
         showing = "live";
+        reading?.close();
+        reading = null;
+        chat.clear();
         made.play((now) => sim.sample(now));
         setMode("live");
       };
@@ -62,9 +73,11 @@ export default function VillageScene() {
           const recap = await api<{ last_closed: { session_id: string } | null }>("/api/village/recap");
           const id = recap.last_closed?.session_id;
           if (!id) throw new Error("nothing recorded yet");
-          const replay = createReplay(first.terrain, await api<RawReplay>(`/api/village/replay/${id}`));
+          const data = await api<RawReplay>(`/api/village/replay/${id}`);
+          const replay = createReplay(first.terrain, data);
           if (stop || showing !== "replay") return;
           made.play((now) => replay.sample(now));
+          reading = replayChat((data as { events: RawEvent[] }).events, () => replay.tick(), chat);
           setMode("replay");
         } catch {
           if (stop || showing !== "replay") return;
@@ -76,7 +89,10 @@ export default function VillageScene() {
       feed = openFeed({
         onState: (s) => sim.loadState(s as RawState),
         onFrame: (f) => sim.onFrame(f as RawFrame),
-        onEvent: (e) => sim.onEvent(e as RawEvent),
+        onEvent: (e) => {
+          sim.onEvent(e as RawEvent);
+          if (showing === "live") window.setTimeout(() => chat.hear(e as RawEvent), SCENE_DELAY_MS);
+        },
         onSession: (s) => {
           if (s) sim.onSession(s as never);
           if (isRunning(s)) showLive(); else void showReplay();
@@ -88,6 +104,8 @@ export default function VillageScene() {
     return () => {
       stop = true;
       feed?.close();
+      reading?.close();
+      chat.close();
       scene.current?.dispose();
       scene.current = null;
     };
@@ -111,6 +129,7 @@ export default function VillageScene() {
       {mode === "signed-out" && (
         <p className="village-film-note" role="alert">You are signed out. <Link to="/login">Sign in again</Link></p>
       )}
+      <ChatWindow lines={lines} />
       <div className="village-film-bar">
         <Link to="/" aria-label="Back to the console" title="Back">←</Link>
         {mode === "live" && <span className="village-film-live">Live</span>}
