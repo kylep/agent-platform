@@ -902,6 +902,9 @@ async def agents_edit(action: str, name: str | None = None,
 
     action='list' → every agent, one compact row each;
     action='get' (name) → one agent's full definition;
+    action='versions' (name) → its change log, newest 50: version, changed_by,
+      changed_via, created_at — who wrote each version, including writes no
+      tool made (Kyle's session, a village close, a migration);
     action='create' (name, definition) → a new agent, live immediately;
     action='update' (name, definition) → change only the given fields (the
       rest of the definition is preserved for you);

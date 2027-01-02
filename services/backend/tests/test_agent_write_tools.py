@@ -436,6 +436,35 @@ async def test_a_retry_that_finds_the_work_already_done_writes_nothing():
     assert out["skills"] == ["reports"] and out["changed"] is False
 
 
+async def test_agents_edit_versions_shows_who_wrote_each_version(client, sf, seed_agent,
+                                                                 agent_store):
+    """OPS-78: writes that never pass the broker (Kyle's session, a village
+    close, a migration) have no tool-audit row, but each logs a version with
+    changed_by/changed_via. `versions` is how an agents_edit holder reads that
+    attribution: read-only, newest first, no snapshots."""
+    h = await granted(sf, seed_agent, agent_store, "editor", [TOOL_AGENTS_EDIT])
+    call = api(client, h)
+    await agenttools.agents_edit(call, {
+        "action": "create", "name": "helper",
+        "definition": {"description": "made by a tool", "prompt": "# helper"}})
+    # A write no tool made, as the village close records it.
+    async with sf() as s:
+        s.add(AgentVersion(agent="helper", version=2, snapshot={},
+                           changed_by="system:village:abc", changed_via="village"))
+        await s.commit()
+    rows = json.loads(await agenttools.agents_edit(
+        call, {"action": "versions", "name": "helper"}))
+    assert [(r["version"], r["changed_via"]) for r in rows] == [
+        (2, "village"), (1, "tool:agents_edit")]
+    assert rows[0]["changed_by"] == "system:village:abc"
+    assert rows[1]["changed_by"].endswith("editor")
+    assert all(set(r) == {"version", "changed_by", "changed_via", "created_at"} for r in rows)
+    # Reading the log writes nothing.
+    assert len(await versions_of(sf, "helper")) == 2
+    assert "requires the agent's name" in await agenttools.agents_edit(
+        call, {"action": "versions"})
+
+
 async def test_bad_calls_get_usable_errors(client, sf, seed_agent, agent_store):
     h = await granted(sf, seed_agent, agent_store, "editor", [TOOL_AGENTS_EDIT])
     call = api(client, h)
