@@ -80,7 +80,9 @@ _LIST_ALWAYS = ("name", "description", "runtime", "role", "enabled")
 # — a switched-off agent is exactly what a caller is looking for.
 _LIST_IF_SET = ("system", "quarantined", "error", "blocked_reason", "schedule")
 
-EDIT_ACTIONS = ("list", "get", "create", "update", "delete")
+EDIT_ACTIONS = ("list", "get", "versions", "create", "update", "delete")
+# `versions` returns at most this many change-log rows, newest first.
+VERSIONS_MAX = 50
 GRANT_ACTIONS = ("get", "set_grants", "add_grant", "remove_grant")
 
 
@@ -268,6 +270,18 @@ async def _agents_edit(call, args: dict) -> str:
 
     if action == "get":
         return json.dumps(await _get_def(call, _need_name(args, action)))
+
+    if action == "versions":
+        # The change log, read-only: who wrote each version and through what
+        # (`changed_by` / `changed_via`). Writes that never pass the broker --
+        # a village close, Kyle's session, a migration -- have no tool-audit
+        # row, but every one of them logs a version here (OPS-78).
+        name = _need_name(args, action)
+        resp = await call("GET", f"/api/agents/{name}/versions")
+        _raise_for_status(resp, f"reading agent {name!r}'s change log")
+        rows = resp.json()[:VERSIONS_MAX]
+        return json.dumps([{k: r.get(k) for k in ("version", "changed_by", "changed_via",
+                                                  "created_at")} for r in rows])
 
     if action == "create":
         name = _need_name(args, action)
